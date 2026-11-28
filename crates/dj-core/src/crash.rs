@@ -4,9 +4,10 @@
 //! call it was in, if it was running. A `dj parity` child writes the same note, which its
 //! supervisor reads to tell which of the two cores died (`isolate::supervise`).
 //!
-//! The crash handler (Unix: SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT) only writes the note
-//! from buffers filled beforehand, with async-signal-safe calls, then lets the signal take
-//! the process down as it would have. The watchdog is a thread that writes a "stopped
+//! The crash handler (Unix: SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT; Windows: an exception
+//! nothing handles) only writes the note from buffers filled beforehand, with
+//! async-signal-safe calls, then lets the signal or exception take the process down as it
+//! would have. The watchdog is a thread that writes a "stopped
 //! responding" note when the GUI's frame hasn't come round for 10 s, and removes it if the
 //! GUI comes back.
 
@@ -107,6 +108,12 @@ fn set_note_file(path: &Path, program: &str) {
         static INSTALLED: std::sync::Once = std::sync::Once::new();
         INSTALLED.call_once(unix::install);
     }
+    #[cfg(windows)]
+    {
+        windows::set_path(path);
+        static INSTALLED: std::sync::Once = std::sync::Once::new();
+        INSTALLED.call_once(windows::install);
+    }
 }
 
 /// The comparison core loaded beside the baseline (its name and library), or "" for none.
@@ -178,14 +185,35 @@ fn push(out: &mut [u8], at: &mut usize, s: &[u8]) {
     *at += n;
 }
 
+/// What ended the process, for the note's first line.
+#[allow(dead_code)] // each system's handler makes its own
+enum Why {
+    /// A Unix signal: " (signal 11)".
+    Signal(i32),
+    /// A Windows exception code: " (exception 0xC0000005)".
+    Exception(u32),
+    /// Nothing did: the watchdog's note, and `text`.
+    Unsaid,
+}
+
 /// The note's text, without allocating (the crash handler builds it too).
-fn compose(out: &mut [u8], headline: &[u8], signal: Option<i32>) -> usize {
+fn compose(out: &mut [u8], headline: &[u8], why: Why) -> usize {
     let mut at = 0;
     push(out, &mut at, headline);
-    if let Some(sig) = signal {
-        push(out, &mut at, b" (signal ");
-        push_num(out, &mut at, sig as u64);
-        push(out, &mut at, b")");
+    match why {
+        Why::Signal(sig) => {
+            push(out, &mut at, b" (signal ");
+            push_num(out, &mut at, sig as u64);
+            push(out, &mut at, b")");
+        }
+        Why::Exception(code) => {
+            push(out, &mut at, b" (exception 0x");
+            for shift in (0..8).rev() {
+                push(out, &mut at, &[b"0123456789ABCDEF"[(code >> (shift * 4)) as usize & 15]]);
+            }
+            push(out, &mut at, b")");
+        }
+        Why::Unsaid => {}
     }
     push(out, &mut at, b"\ncore: ");
     push(out, &mut at, CORE.get());
@@ -226,7 +254,7 @@ fn headline(out: &mut [u8], what: &[u8]) -> usize {
 /// The note as it would be written now (for tests and the watchdog).
 pub fn text(headline: &str) -> String {
     let mut buf = [0u8; 4 * CAP];
-    let n = compose(&mut buf, headline.as_bytes(), None);
+    let n = compose(&mut buf, headline.as_bytes(), Why::Unsaid);
     String::from_utf8_lossy(&buf[..n]).into_owned()
 }
 
@@ -284,7 +312,7 @@ mod unix {
             let mut buf = [0u8; 4 * CAP];
             let mut head = [0u8; 64];
             let h = headline(&mut head, b" crashed");
-            let n = compose(&mut buf, &head[..h], Some(sig));
+            let n = compose(&mut buf, &head[..h], Why::Signal(sig));
             unsafe {
                 // NOTE's buffer ends in a NUL (Buf::set).
                 let fd = libc::open(path.as_ptr() as *const libc::c_char, libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC, 0o644);
@@ -307,6 +335,91 @@ mod unix {
                 libc::sigemptyset(&mut sa.sa_mask);
                 libc::sigaction(sig, &sa, std::ptr::null_mut());
             }
+        }
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    use std::ffi::c_void;
+
+    /// The start of an EXCEPTION_RECORD: only the code is read.
+    #[repr(C)]
+    struct ExceptionRecord {
+        code: u32,
+    }
+
+    #[repr(C)]
+    struct ExceptionPointers {
+        record: *const ExceptionRecord,
+        context: *const c_void,
+    }
+
+    type Filter = unsafe extern "system" fn(*const ExceptionPointers) -> i32;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetUnhandledExceptionFilter(filter: Option<Filter>) -> Option<Filter>;
+        fn CreateFileW(name: *const u16, access: u32, share: u32, security: *const c_void, disposition: u32, flags: u32, template: *mut c_void) -> *mut c_void;
+        fn WriteFile(file: *mut c_void, buf: *const u8, len: u32, written: *mut u32, overlapped: *mut c_void) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const CREATE_ALWAYS: u32 = 2;
+    const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
+    const EXCEPTION_CONTINUE_SEARCH: i32 = 0;
+
+    /// The note's path as CreateFileW takes it (UTF-16, ending in 0), made beforehand as
+    /// NOTE is. The length is set last, and 0 while it is being written.
+    struct Wide {
+        units: UnsafeCell<[u16; CAP]>,
+        len: AtomicUsize,
+    }
+
+    unsafe impl Sync for Wide {}
+
+    static PATH: Wide = Wide { units: UnsafeCell::new([0; CAP]), len: AtomicUsize::new(0) };
+
+    pub fn set_path(path: &Path) {
+        use std::os::windows::ffi::OsStrExt;
+        PATH.len.store(0, Ordering::SeqCst);
+        let mut n = 0;
+        unsafe {
+            let units = &mut *PATH.units.get();
+            for u in path.as_os_str().encode_wide().take(CAP - 1) {
+                units[n] = u;
+                n += 1;
+            }
+            units[n] = 0;
+        }
+        PATH.len.store(n, Ordering::SeqCst);
+    }
+
+    /// Called for an exception that nothing handled, as the process is about to end.
+    unsafe extern "system" fn filter(info: *const ExceptionPointers) -> i32 {
+        if PATH.len.load(Ordering::SeqCst) > 0 {
+            let code = if info.is_null() || (*info).record.is_null() { 0 } else { (*(*info).record).code };
+            let mut buf = [0u8; 4 * CAP];
+            let mut head = [0u8; 64];
+            let h = headline(&mut head, b" crashed");
+            let n = compose(&mut buf, &head[..h], Why::Exception(code));
+            let file = CreateFileW(PATH.units.get() as *const u16, GENERIC_WRITE, 0, std::ptr::null(), CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, std::ptr::null_mut());
+            // INVALID_HANDLE_VALUE is -1.
+            if file as isize != -1 {
+                let mut written = 0u32;
+                WriteFile(file, buf.as_ptr(), n as u32, &mut written, std::ptr::null_mut());
+                CloseHandle(file);
+            }
+        }
+        // Not handled here: the process ends with the exception's code, as it would have.
+        EXCEPTION_CONTINUE_SEARCH
+    }
+
+    pub fn install() {
+        unsafe {
+            SetUnhandledExceptionFilter(Some(filter));
         }
     }
 }

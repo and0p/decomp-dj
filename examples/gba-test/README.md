@@ -9,7 +9,7 @@ button runs different code:
 | `_start` (start-up, with the cartridge header as data) | ROM, ARM | power-on |
 | `main` | ROM, Thumb | every frame |
 | `on_a`, with a jump table in the middle of the code | ROM, Thumb | A |
-| `on_b`, with conditional instructions | ROM, ARM, reached through a linker thunk | B |
+| `on_b`, with conditional instructions | ROM, ARM, reached through a veneer (`src/veneers.s`) | B |
 | `on_start` | ROM, Thumb | Start (no segment presses it: it stays uncovered) |
 | `on_direction` | ROM, Thumb | Left, Right |
 | `iwram_mix` | IWRAM, ARM, copied there at start-up | Left, Right |
@@ -43,15 +43,17 @@ and play it: `dj -C examples/gba-test check`, `dj -C examples/gba-test summary`.
   [connectors/mgba](../../connectors/mgba/README.md#for-a-project)).
 - **Symbols:** `symbols/gba-test.elf`, with `rom_header = 0x08000000`.
 - **Coverage:** 113 of 140 instructions (80.7%). Not covered: `on_start` (Start isn't
-  pressed), the `b` the linker puts after `bx pc` in each thunk (never runs), the loop after
+  pressed), the `b` after `bx pc` in each veneer (never runs), the loop after
   `main` returns (never does), and `iwram_mix`, which runs from IWRAM: coverage rolls up only
   ROM, so it shows as never entered.
 
 The ROM isn't committed (`config.toml` pins its sha256); the ELF is, as `symbols/gba-test.elf`.
 
-- **Every LLVM version builds the same ROM.** What a compiler makes of `src/main.c` differs
-  from one version to the next, so `build-rom.sh` doesn't compile it: it assembles
-  `src/main.s`, the compiler's output, which is committed.
+- **Every LLVM version builds the same ROM** (checked with LLVM 14 on Ubuntu 22.04 and LLVM
+  23 on macOS). What a compiler makes of `src/main.c` differs from one version to the next,
+  so `build-rom.sh` doesn't compile it: it assembles `src/main.s`, the compiler's output,
+  which is committed. The calls from Thumb to ARM code go through `src/veneers.s` and not
+  through thunks the linker writes, which differ between linkers too.
 - **After changing `main.c`,** run `./build-rom.sh --compile`. It compiles the C with your
   clang and writes `main.s` again. The ROM is then another one: copy `build/gba-test.elf`
   into `symbols/`, update `[rom] sha256`, and re-record with `dj clean --accept`.

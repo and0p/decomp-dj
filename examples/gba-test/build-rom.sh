@@ -43,22 +43,24 @@ else
   link=("$rust_lld" -flavor gnu)
 fi
 
-asm_flags=(--target=armv4t-none-eabi -mcpu=arm7tdmi -g)
+# Paths in the debug information are from this folder, not from where it is on this machine.
+asm_flags=(--target=armv4t-none-eabi -mcpu=arm7tdmi -g "-fdebug-prefix-map=$here=.")
 flags=("${asm_flags[@]}" -ffreestanding -fno-builtin -nostdlib -O2)
 "$clang" "${asm_flags[@]}" -c "$here/src/crt0.s" -o "$build/crt0.o"
 "$clang" "${asm_flags[@]}" -c "$here/src/iwram.s" -o "$build/iwram.o"
+"$clang" "${asm_flags[@]}" -c "$here/src/veneers.s" -o "$build/veneers.o"
 if [ -n "$compile" ]; then
   # The same code twice: main.s without debug information, which is what is kept, and
   # main.o with it, for the ELF.
   {
     echo "@ Generated from main.c by \`build-rom.sh --compile\` ($("$clang" --version | sed -n 's/.*version \([0-9.]*\).*/clang \1/p;q')): not edited by hand."
     echo "@ build-rom.sh assembles this file, so the ROM doesn't depend on the compiler."
-    "$clang" "${flags[@]}" -mthumb -S "$here/src/main.c" -o - | grep -v '^[[:space:]]*\.ident'
+    "$clang" "${flags[@]}" -mthumb -g0 -S "$here/src/main.c" -o - | grep -v '^[[:space:]]*\.ident'
   } > "$here/src/main.s"
   "$clang" "${flags[@]}" -mthumb -c "$here/src/main.c" -o "$build/main.o"
 else
   "$clang" "${asm_flags[@]}" -c "$here/src/main.s" -o "$build/main.o"
 fi
-"${link[@]}" -T "$here/src/gba.ld" "$build/crt0.o" "$build/main.o" "$build/iwram.o" -o "$build/gba-test.elf"
+"${link[@]}" -T "$here/src/gba.ld" "$build/crt0.o" "$build/main.o" "$build/veneers.o" "$build/iwram.o" -o "$build/gba-test.elf"
 "$objcopy" -O binary "$build/gba-test.elf" "$build/gba-test.gba"
 echo "built $build/gba-test.gba"

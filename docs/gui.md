@@ -257,7 +257,7 @@ crashes takes the window with it, and one that hangs freezes it. What dj-gui doe
   The next time the project opens after dj-gui didn't close normally (a crash, a hang you
   quit by force, a power cut), a window offers them back: **Restore** brings them back as
   unsaved edits (Undo takes them back), **Discard** drops them.
-- **It says what happened.** A crash writes `.local/crash-gui-<pid>.txt`: the signal, the
+- **It says what happened.** A crash writes `.local/crash-gui-<pid>.txt`: the signal (on Windows, the exception code), the
   core, the segment and frame playing, and the libretro call it was in (`retro_run`,
   `retro_serialize`, ...). If the window stops updating for 10 s, the same note is written
   as "stopped responding" (and removed if it recovers). The next launch shows the note in

@@ -14,7 +14,9 @@ volatile uint32_t score;
 volatile uint32_t frames;
 static const uint16_t colors[8] = { 0x001F, 0x03E0, 0x7C00, 0x03FF, 0x7FE0, 0x7C1F, 0x7FFF, 0x0000 };
 
-extern uint32_t iwram_mix(uint32_t a, uint32_t b);
+/* The two ARM functions are called through src/veneers.s, which switches from Thumb. */
+extern uint32_t call_iwram_mix(uint32_t a, uint32_t b);
+extern uint32_t call_on_b(uint32_t x);
 
 static void wait_vblank(void) {
     while (REG_VCOUNT >= 160) {}
@@ -53,7 +55,7 @@ __attribute__((noinline)) void on_start(void) {
 
 /* Runs only on Left or Right. */
 __attribute__((noinline)) void on_direction(int right) {
-    score = iwram_mix(score, right ? 0x55AA55AA : 0x12345678);
+    score = call_iwram_mix(score, right ? 0x55AA55AA : 0x12345678);
 }
 
 int main(void) {
@@ -63,7 +65,7 @@ int main(void) {
         ++frames;
         uint32_t keys = ~REG_KEYINPUT & 0x3FF;
         if (keys & KEY_A) score = on_a(score);
-        if (keys & KEY_B) score = on_b(score);
+        if (keys & KEY_B) score = call_on_b(score);
         if (keys & KEY_START) on_start();
         if (keys & (KEY_LEFT | KEY_RIGHT)) on_direction(keys & KEY_RIGHT);
         BG_PALETTE[0] = colors[score & 7];

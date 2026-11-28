@@ -3,7 +3,6 @@
 //! doesn't come round and removes it when it does.
 
 use std::path::PathBuf;
-#[cfg(unix)]
 use std::process::Command;
 use std::time::Duration;
 
@@ -26,7 +25,6 @@ fn crashing_child() {
 }
 
 #[test]
-#[cfg(unix)]
 fn a_crash_leaves_a_note() {
     let dir = root("crash-note");
     let out = Command::new(std::env::current_exe().unwrap())
@@ -38,7 +36,8 @@ fn a_crash_leaves_a_note() {
     let notes: Vec<_> = std::fs::read_dir(dir.join(".local")).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("crash-gui-")).collect();
     assert_eq!(notes.len(), 1);
     let text = std::fs::read_to_string(notes[0].path()).unwrap();
-    assert!(text.starts_with("dj-gui crashed (signal "), "{text}");
+    // The signal on Unix, the exception's code on Windows.
+    assert!(text.starts_with(if cfg!(unix) { "dj-gui crashed (signal " } else { "dj-gui crashed (exception 0xC0000005)" }), "{text}");
     for want in ["core: cores/broken_libretro.dylib", "segment: d0c14220-1332-4137-b40c-9a07aa53bde5", "frame: 4321", "in: retro_run"] {
         assert!(text.contains(want), "{want} in {text}");
     }

@@ -1159,7 +1159,7 @@ mod layering_tests {
         (dir, col)
     }
 
-    const CONFIG: &str = "format = 1\nname = \"g\"\ndatabase = false\n[rom]\nsha256 = \"\"\npath = \"roms/g.nes\"\n[core]\nname = \"mesen\"\nbuild = \"1\"\npath = \"/cores/mesen.so\"\n[hash]\nalgorithm = \"blake3\"\nregions = [\"RAM\"]\n";
+    const CONFIG: &str = "format = 1\nname = \"g\"\ndatabase = false\n[rom]\nsha256 = \"\"\npath = \"roms/g.nes\"\n[core]\nname = \"mesen\"\nbuild = \"1\"\npath = \"/cores/mesen.so\"\n[hash]\nregions = [\"RAM\"]\n";
 
     #[test]
     fn add_symbol_map_appends_an_entry() {
@@ -1252,7 +1252,7 @@ mod version_tests {
         let dir = std::env::temp_dir().join(format!("dj-version-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("segments")).unwrap();
-        let config = "format = 1\nname = \"g\"   # a comment kept as written\n\n[rom]\nsha256 = \"\"\nfile = \"g.nes\"\n[core]\nname = \"mesen\"\nbuild = \"1\"\n[hash]\nalgorithm = \"blake3\"\nregions = [\"RAM\"]\n";
+        let config = "format = 1\nname = \"g\"   # a comment kept as written\n\n[rom]\nsha256 = \"\"\nfile = \"g.nes\"\n[core]\nname = \"mesen\"\nbuild = \"1\"\n[hash]\nregions = [\"RAM\"]\n";
         std::fs::write(dir.join("config.toml"), config).unwrap();
         std::fs::write(dir.join("segments/a.segment"), "dj-replay 1\nid: a\nparent: none\nframes: 1\n---\n").unwrap();
         let mut col = Project::open(&dir).unwrap();
@@ -1271,7 +1271,7 @@ mod version_tests {
     #[test]
     fn the_snapshot_warning_settings() {
         // A project says its game may be shared; nothing else turns the warning off.
-        let config = |rom: &str| -> Config { toml::from_str(&format!("format = 1\nname = \"t\"\n[rom]\nsha256 = \"\"\n{rom}[core]\nname = \"c\"\nbuild = \"c\"\n[hash]\nalgorithm = \"blake3\"\nregions = [\"RAM\"]\n")).unwrap() };
+        let config = |rom: &str| -> Config { toml::from_str(&format!("format = 1\nname = \"t\"\n[rom]\nsha256 = \"\"\n{rom}[core]\nname = \"c\"\nbuild = \"c\"\n[hash]\nregions = [\"RAM\"]\n")).unwrap() };
         assert_eq!(config("").rom.shareable, None);
         assert_eq!(config("shareable = true\n").rom.shareable, Some(true));
         assert!(!toml::to_string(&config("")).unwrap().contains("shareable"), "not written unless set");

@@ -4,13 +4,12 @@
 use dj_core::libretro::{Core, Frame, BASELINE, COMPARISON, MEMORY_SYSTEM_RAM};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+
+#[path = "support/cc.rs"]
+mod cc;
 
 fn build(dir: &Path, name: &str) -> Option<PathBuf> {
-    let lib = dir.join(name);
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/testcore/glcore.c");
-    let ok = Command::new("cc").args(["-shared", "-fPIC", "-O1", "-o"]).arg(&lib).arg(&src).status().ok()?.success();
-    ok.then_some(lib)
+    cc::shared_library("testcore/glcore.c", &[], &dir.join(name))
 }
 
 fn pixel(f: &Frame, x: usize, y: usize) -> [u8; 3] {

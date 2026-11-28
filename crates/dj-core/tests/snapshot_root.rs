@@ -5,8 +5,10 @@
 use dj_core::project::Project;
 use dj_core::edit::carried_lines;
 use dj_core::player::{NewRoot, PlayOptions, Session};
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::PathBuf;
+
+#[path = "support/cc.rs"]
+mod cc;
 
 /// 40 frames: B held from frame 3 to 20 (across the cut at 10), Y from 25 to 30.
 const BODY: &str = "3 P1 JOYPAD B 1\n20 P1 JOYPAD B 0\n25 P1 JOYPAD Y 1\n30 P1 JOYPAD Y 0\n";
@@ -19,16 +21,11 @@ fn project_with(what: &str, flags: &[&str]) -> Option<(Project, PathBuf)> {
     let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("snapshot-root-{what}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(tmp.join("segments")).unwrap();
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/testcore/testcore.c");
-    let lib = tmp.join("base.so");
-    let ok = Command::new("cc").args(["-shared", "-fPIC", "-O1", "-o"]).arg(&lib).arg(&src).args(["-DCONNECTOR", "-DNO_DJ"]).args(flags).status().ok()?.success();
-    if !ok {
-        return None;
-    }
+    let lib = cc::shared_library("testcore/testcore.c", &[&["-DCONNECTOR", "-DNO_DJ"], flags].concat(), &tmp.join("base.so"))?;
     std::fs::write(tmp.join("rom.bin"), b"rom").unwrap();
     std::fs::write(tmp.join("segments/seg.segment"), format!("dj-segment 1\nid: seg\nparent: none\nframes: 40\n---\n{BODY}")).unwrap();
     let path = lib.display().to_string().replace('\\', "/");
-    std::fs::write(tmp.join("config.toml"), format!("format = 1\nname = \"t\"\n[rom]\nsha256 = \"\"\npath = \"rom.bin\"\n[core]\nname = \"testcore\"\nbuild = \"testcore 1\"\npath = \"{path}\"\n[hash]\nalgorithm = \"blake3\"\nregions = [\"RAM\"]\n")).unwrap();
+    std::fs::write(tmp.join("config.toml"), format!("format = 1\nname = \"t\"\n[rom]\nsha256 = \"\"\npath = \"rom.bin\"\n[core]\nname = \"testcore\"\nbuild = \"testcore 1\"\npath = \"{path}\"\n[hash]\nregions = [\"RAM\"]\n")).unwrap();
     Some((Project::open(&tmp).unwrap(), lib))
 }
 

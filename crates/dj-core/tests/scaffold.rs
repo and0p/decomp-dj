@@ -5,19 +5,16 @@ use dj_core::project::Project;
 use dj_core::platform::ConsoleProfile;
 use dj_core::scaffold::{propose, propose_with, FirstSegment, InitRequest};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+
+#[path = "support/cc.rs"]
+mod cc;
 
 /// A fresh folder with a ROM in it, and the test core built with `flags`.
 fn setup(what: &str, flags: &[&str]) -> Option<(PathBuf, PathBuf)> {
     let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("scaffold-{what}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/testcore/testcore.c");
-    let lib = tmp.join("base.so");
-    let ok = Command::new("cc").args(["-shared", "-fPIC", "-O1", "-o"]).arg(&lib).arg(&src).arg("-DNO_DJ").args(flags).status().ok()?.success();
-    if !ok {
-        return None;
-    }
+    let lib = cc::shared_library("testcore/testcore.c", &[&["-DNO_DJ"], flags].concat(), &tmp.join("base.so"))?;
     std::fs::write(tmp.join("My Game.bin"), b"rom").unwrap();
     Some((tmp, lib))
 }

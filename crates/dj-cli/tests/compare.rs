@@ -9,11 +9,11 @@ use dj_core::player::Session;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "../../dj-core/tests/support/cc.rs"]
+mod cc;
+
 fn build(out: &Path, name: &str, defs: &[&str]) -> Option<PathBuf> {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../dj-core/tests/testcore/testcore.c");
-    let lib = out.join(name);
-    let ok = Command::new("cc").args(["-shared", "-fPIC", "-O1", "-o"]).arg(&lib).arg(&src).args(defs).status().ok()?.success();
-    ok.then_some(lib)
+    cc::shared_library("testcore/testcore.c", defs, &out.join(name))
 }
 
 const SEGMENT: &str = "dj-segment 1\nid: seg\nparent: none\nframes: 20\n---\n2 P1 JOYPAD B 1\n6 P1 JOYPAD B 0\n8 P1 JOYPAD Y 1\n12 [WRITE] RAM 0x20 ab cd\n";
@@ -28,7 +28,7 @@ fn project(dir: &Path, core: &Path, nodj: &Path) -> Project {
     std::fs::write(
         dir.join("config.toml"),
         format!(
-            "format = 1\nname = \"t\"\n[rom]\nsha256 = \"\"\npath = \"rom.bin\"\n[core]\nname = \"testcore\"\nbuild = \"1\"\npath = \"{c}\"\n[hash]\nalgorithm = \"blake3\"\nregions = [\"RAM\"]\n\
+            "format = 1\nname = \"t\"\n[rom]\nsha256 = \"\"\npath = \"rom.bin\"\n[core]\nname = \"testcore\"\nbuild = \"1\"\npath = \"{c}\"\n[hash]\nregions = [\"RAM\"]\n\
              [[compare]]\nname = \"state\"\npath = \"{c}\"\nsync = \"state\"\n\
              [[compare]]\nname = \"dj\"\npath = \"{c}\"\n\
              [[compare]]\nname = \"dj-fail\"\npath = \"{c}\"\n[compare.options]\ntestcore_sync = \"fail\"\n\
@@ -109,9 +109,8 @@ fn comparison_cores() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// A `sync = "state"` comparison core in its own worker process (.agents/_archive/ISOLATION_PLAN.md).
-/// dj doesn't run them this way; the worker is kept so that going back is cheap. A core that
-/// takes events can't run in one.
+/// `check_span`, which `dj parity` checks a stretch of a segment with: every frame passing,
+/// a start partway through, a mismatch, and a core that can't copy the baseline.
 #[test]
 fn checking_spans() {
     let _slots = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -305,11 +304,8 @@ fn dj_parity_command() {
     let (_, out, _) = dj(&["parity", "report", "--compare", "dj-mismatch"]);
     assert!(out.contains("no failures kept"), "{out}");
 
-    // A comparison core that crashes: a failure that says so, and dj carries on to report it.
+    // (A comparison core that crashes or hangs: a_comparison_core_that_dies_under_dj_parity.)
     std::env::set_var("DJ_WORKER_TIMEOUT_SCALE", "0.2");
-    let (code, out, err) = dj(&["parity", "check", "--compare", "dj-crash"]);
-    assert_eq!(code, 1, "{out}{err}");
-    assert!(out.contains("FAILED") && out.contains("crashed"), "{out}");
 
     // Pre-roll ([[compare]] preroll): a child is checked after playing the parent's last
     // frames, which count as nothing. A core that halts in them leaves the child not checked,
@@ -511,7 +507,8 @@ fn a_shared_library_instance_is_refused() {
     let _slots = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
     let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("compare-shared-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).unwrap();
-    let Some(core) = build(&tmp, "testcore_shared.so", &[]) else {
+    // Compiled in place: the install name must be the path it is loaded from.
+    let Some(core) = cc::compile("testcore/testcore.c", &[], &tmp.join("testcore_shared.so")) else {
         eprintln!("skipped: no C compiler");
         return;
     };

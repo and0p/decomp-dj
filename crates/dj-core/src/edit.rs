@@ -275,7 +275,7 @@ mod tests {
         col
     }
 
-    const CONFIG: &str = "format = 1\nname = \"t\"\n[rom]\nsha256 = \"\"\nfile = \"t.nes\"\n[core]\nname = \"c\"\nbuild = \"c\"\nsha256 = \"\"\n[[ports]]\nport = 1\ndevice = \"JOYPAD\"\n[hash]\nalgorithm = \"blake3\"\nregions = [\"RAM\"]\n";
+    const CONFIG: &str = "format = 1\nname = \"t\"\n[rom]\nsha256 = \"\"\nfile = \"t.nes\"\n[core]\nname = \"c\"\nbuild = \"c\"\n[[ports]]\nport = 1\ndevice = \"JOYPAD\"\n[hash]\nregions = [\"RAM\"]\n";
 
     #[test]
     fn subtree_and_only_children() {

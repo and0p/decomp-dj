@@ -6,6 +6,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "../../dj-core/tests/support/cc.rs"]
+mod cc;
+
 use dj_core::analysis::{self, Function};
 use dj_core::decode::{self, Decoder, PluginDecoder};
 
@@ -37,10 +40,7 @@ fn reference_plugin() -> PathBuf {
 fn toy_plugin_with(name: &str, defines: &[&str]) -> Option<PathBuf> {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("toy-decoder");
     std::fs::create_dir_all(&dir).ok()?;
-    let lib = dll(&dir, name);
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../dj-core/tests/testdecoder/toy.c");
-    let ok = Command::new("cc").args(["-shared", "-fPIC", "-O1"]).args(defines).arg("-o").arg(&lib).arg(&src).status().ok()?.success();
-    ok.then_some(lib)
+    cc::shared_library("testdecoder/toy.c", defines, &dll(&dir, name))
 }
 
 fn toy_plugin(name: &str) -> Option<PathBuf> {

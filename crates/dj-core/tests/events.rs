@@ -16,13 +16,12 @@ use dj_core::parity::{check_span, Checked, Checker, Span};
 use dj_core::player::{PlayOptions, Session};
 use std::ffi::CStr;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+
+#[path = "support/cc.rs"]
+mod cc;
 
 fn build(out: &Path, name: &str, defs: &[&str]) -> Option<PathBuf> {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/testcore/testcore.c");
-    let lib = out.join(name);
-    let ok = Command::new("cc").args(["-shared", "-fPIC", "-O1", "-o"]).arg(&lib).arg(&src).args(defs).status().ok()?.success();
-    ok.then_some(lib)
+    cc::shared_library("testcore/testcore.c", defs, &out.join(name))
 }
 
 /// 40 frames. B is held in frame 0 alone, and Y in frames 6 to 8, so the instructions at
@@ -61,7 +60,7 @@ fn project(c: &Cores, extra: &str, segments: &[(&str, &str)]) -> Project {
     let (base, ev, nw) = (p(&c.base), p(&c.events), p(&c.no_write));
     let entry = |name: &str, path: &str, options: &str| format!("[[compare]]\nname = \"{name}\"\npath = \"{path}\"\n{}", if options.is_empty() { String::new() } else { format!("[compare.options]\n{options}\n") });
     let config = format!(
-        "format = 1\nname = \"t\"\n[rom]\nsha256 = \"\"\npath = \"rom.bin\"\n[core]\nname = \"testcore\"\nbuild = \"testcore 1\"\npath = \"{base}\"\n[hash]\nalgorithm = \"blake3\"\nregions = [\"RAM\"]\n{extra}\n{}{}{}{}{}{}{}{}{}",
+        "format = 1\nname = \"t\"\n[rom]\nsha256 = \"\"\npath = \"rom.bin\"\n[core]\nname = \"testcore\"\nbuild = \"testcore 1\"\npath = \"{base}\"\n[hash]\nregions = [\"RAM\"]\n{extra}\n{}{}{}{}{}{}{}{}{}",
         entry("frame", &ev, ""),
         entry("tick", &ev, "testcore_judge = \"tick\""),
         entry("copy", &ev, "testcore_judge = \"copy\""),

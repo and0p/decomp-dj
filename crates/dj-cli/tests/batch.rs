@@ -5,11 +5,11 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "../../dj-core/tests/support/cc.rs"]
+mod cc;
+
 fn build_core(out: &Path) -> Option<PathBuf> {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../dj-core/tests/testcore/testcore.c");
-    let lib = out.join("testcore.so");
-    let ok = Command::new("cc").args(["-shared", "-fPIC", "-O1", "-o"]).arg(&lib).arg(&src).status().ok()?.success();
-    ok.then_some(lib)
+    cc::shared_library("testcore/testcore.c", &[], &out.join("testcore.so"))
 }
 
 const ROOT: &str = "10000000-0000-0000-0000-000000000000";
@@ -48,7 +48,7 @@ fn a_segment_that_crashes_or_hangs_the_core_is_left_out() {
     std::fs::write(dir.join("rom.bin"), b"rom").unwrap();
     std::fs::write(
         dir.join("config.toml"),
-        format!("format = 1\nname = \"t\"\n[rom]\nsha256 = \"\"\npath = \"rom.bin\"\n[core]\nname = \"testcore\"\nbuild = \"1\"\npath = \"{}\"\n[hash]\nalgorithm = \"blake3\"\nregions = [\"RAM\"]\n", core.display().to_string().replace('\\', "/")),
+        format!("format = 1\nname = \"t\"\n[rom]\nsha256 = \"\"\npath = \"rom.bin\"\n[core]\nname = \"testcore\"\nbuild = \"1\"\npath = \"{}\"\n[hash]\nregions = [\"RAM\"]\n", core.display().to_string().replace('\\', "/")),
     )
     .unwrap();
     segment(&dir, ROOT, "none", "boot", 10, "");
@@ -92,7 +92,7 @@ fn upgrade_and_repin() {
     };
     let dir = tmp.join("project");
     std::fs::write(dir.join("rom.bin"), b"rom").unwrap();
-    let config = |build: &str| format!("format = 1\nname = \"t\"\n[rom]\nsha256 = \"\"\npath = \"rom.bin\"\n[core]\nname = \"testcore\"\nbuild = \"{build}\"\npath = \"{}\"\n[hash]\nalgorithm = \"blake3\"\nregions = [\"RAM\"]\n", core.display().to_string().replace('\\', "/"));
+    let config = |build: &str| format!("format = 1\nname = \"t\"\n[rom]\nsha256 = \"\"\npath = \"rom.bin\"\n[core]\nname = \"testcore\"\nbuild = \"{build}\"\npath = \"{}\"\n[hash]\nregions = [\"RAM\"]\n", core.display().to_string().replace('\\', "/"));
     std::fs::write(dir.join("config.toml"), config("testcore 1")).unwrap();
     std::fs::write(dir.join(format!("segments/{ROOT}.segment")), format!("dj-replay 1\nid: {ROOT}\nparent: none\ntitle: boot\nframes: 10\n---\n2 P1 JOYPAD B 1\n")).unwrap();
     let (code, out, err) = dj(&dir, &["clean"]);
@@ -135,17 +135,15 @@ fn clean_check_and_the_queries() {
     std::fs::create_dir_all(tmp.join("project/segments")).unwrap();
     std::fs::create_dir_all(tmp.join("project/.local")).unwrap();
     // With a connector, so that there is coverage to report and an instruction to write at.
-    let core = tmp.join("testcore_conn.so");
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../dj-core/tests/testcore/testcore.c");
-    if !Command::new("cc").args(["-shared", "-fPIC", "-O1", "-DCONNECTOR", "-o"]).arg(&core).arg(&src).status().is_ok_and(|s| s.success()) {
+    let Some(core) = cc::shared_library("testcore/testcore.c", &["-DCONNECTOR"], &tmp.join("testcore_conn.so")) else {
         eprintln!("skipped: no C compiler");
         return;
-    }
+    };
     let dir = tmp.join("project");
     std::fs::write(dir.join("rom.bin"), b"rom").unwrap();
     std::fs::write(
         dir.join("config.toml"),
-        format!("format = 1\nname = \"t\"\n[rom]\nsha256 = \"\"\npath = \"rom.bin\"\n[core]\nname = \"testcore\"\nbuild = \"testcore+dj\"\npath = \"{}\"\n[hash]\nalgorithm = \"blake3\"\nregions = [\"RAM\"]\n", core.display().to_string().replace('\\', "/")),
+        format!("format = 1\nname = \"t\"\n[rom]\nsha256 = \"\"\npath = \"rom.bin\"\n[core]\nname = \"testcore\"\nbuild = \"testcore+dj\"\npath = \"{}\"\n[hash]\nregions = [\"RAM\"]\n", core.display().to_string().replace('\\', "/")),
     )
     .unwrap();
     segment(&dir, ROOT, "none", "boot", 10, "");
@@ -254,7 +252,7 @@ fn ci_commands() {
     std::fs::write(dir.join("rom.bin"), b"rom").unwrap();
     std::fs::write(
         dir.join("config.toml"),
-        format!("format = 1\nname = \"t\"\n[rom]\nsha256 = \"\"\npath = \"rom.bin\"\n[core]\nname = \"testcore\"\nbuild = \"1\"\npath = \"{}\"\n[hash]\nalgorithm = \"blake3\"\nregions = [\"RAM\"]\n", core.display().to_string().replace('\\', "/")),
+        format!("format = 1\nname = \"t\"\n[rom]\nsha256 = \"\"\npath = \"rom.bin\"\n[core]\nname = \"testcore\"\nbuild = \"1\"\npath = \"{}\"\n[hash]\nregions = [\"RAM\"]\n", core.display().to_string().replace('\\', "/")),
     )
     .unwrap();
     segment(&dir, ROOT, "none", "boot", 10, "");

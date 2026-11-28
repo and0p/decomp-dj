@@ -868,7 +868,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("segments")).unwrap();
         std::fs::create_dir_all(dir.join(".local")).unwrap();
-        std::fs::write(dir.join("config.toml"), "format = 1\nname = \"t\"\n[rom]\nsha256 = \"\"\nfile = \"t.nes\"\n[core]\nname = \"c\"\nbuild = \"c\"\nsha256 = \"\"\n[[ports]]\nport = 1\ndevice = \"JOYPAD\"\n[hash]\nalgorithm = \"blake3\"\nregions = [\"RAM\"]\n").unwrap();
+        std::fs::write(dir.join("config.toml"), "format = 1\nname = \"t\"\n[rom]\nsha256 = \"\"\nfile = \"t.nes\"\n[core]\nname = \"c\"\nbuild = \"c\"\n[[ports]]\nport = 1\ndevice = \"JOYPAD\"\n[hash]\nregions = [\"RAM\"]\n").unwrap();
         if let Some(csv) = symbols {
             std::fs::write(dir.join("symbols.csv"), csv).unwrap();
             let mut c = std::fs::OpenOptions::new().append(true).open(dir.join("config.toml")).unwrap();

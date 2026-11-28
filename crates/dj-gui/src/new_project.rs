@@ -420,6 +420,10 @@ mod tests {
     use super::*;
     use dj_core::project::Project;
 
+    mod cc {
+        include!("../../dj-core/tests/support/cc.rs");
+    }
+
     /// A folder with an NES ROM and a cores folder holding the test core under the NES
     /// core's name. None when there is no C compiler.
     fn setup(what: &str) -> Option<(PathBuf, PathBuf, PathBuf)> {
@@ -430,9 +434,8 @@ mod tests {
         let rom = tmp.join("roms").join("My Game.nes");
         std::fs::write(&rom, b"NES\x1A\x02\x01").unwrap();
         let core = dj_core::libretro::library_path(&tmp.join("cores").join("mesen_libretro"));
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../dj-core/tests/testcore/testcore.c");
-        let ok = std::process::Command::new("cc").args(["-shared", "-fPIC", "-O1", "-o"]).arg(&core).arg(&src).args(["-DCONNECTOR", "-DNO_DJ"]).status().ok()?.success();
-        ok.then_some((tmp, rom, core))
+        let core = cc::shared_library("testcore/testcore.c", &["-DCONNECTOR", "-DNO_DJ"], &core)?;
+        Some((tmp, rom, core))
     }
 
     /// One test: it sets $DJ_CORES, and a process holds one core at a time.

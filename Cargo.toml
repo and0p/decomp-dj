@@ -38,4 +38,4 @@ uuid = { version = "1", features = ["v4"] }
 embed-resource = "3.0.12"
 
 [profile.release]
-debug = 1
+debug = 0

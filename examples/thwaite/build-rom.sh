@@ -25,7 +25,9 @@ git -C "$build/thwaite-nes" checkout -q "$THWAITE_COMMIT"
 if [ "$(uname)" = "Darwin" ]; then
   cc -std=gnu99 -Os -o "$build/thwaite-nes/tools/dte" "$build/thwaite-nes/tools/dte.c"
 fi
-make -C "$build/thwaite-nes" thwaite.nes
+# PY: on Windows the makefile would run `py -3`, the Python outside MSYS2, which has no
+# Pillow.
+make -C "$build/thwaite-nes" PY=python3 thwaite.nes
 cp "$build/thwaite-nes/thwaite.nes" "$build/thwaite-nes/thwaite.dbg" "$build/"
 
 echo "built $build/thwaite.nes"

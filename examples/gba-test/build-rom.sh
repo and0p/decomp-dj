@@ -32,7 +32,7 @@ llvm_bin="$(brew --prefix llvm 2>/dev/null || true)/bin"
 clang="$(find_tool "$llvm_bin/clang" clang)" || { echo "needs clang"; exit 1; }
 objcopy="$(find_tool "$llvm_bin/llvm-objcopy" llvm-objcopy)" || { echo "needs llvm-objcopy"; exit 1; }
 if lld="$(find_tool "$llvm_bin/ld.lld" ld.lld)"; then
-  link=("$lld")
+  link=("$lld" -m armelf)
 else
   # rust-lld ships with Rust: in the active toolchain, or any rustup toolchain.
   rust_lld=""
@@ -40,7 +40,7 @@ else
     if [ -x "$c" ]; then rust_lld="$c"; break; fi
   done
   [ -n "$rust_lld" ] || { echo "needs ld.lld or rust-lld"; exit 1; }
-  link=("$rust_lld" -flavor gnu)
+  link=("$rust_lld" -flavor gnu -m armelf)
 fi
 
 # Paths in the debug information are from this folder, not from where it is on this machine.

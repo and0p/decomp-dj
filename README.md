@@ -6,30 +6,31 @@
 ### Streamlined dynamic analysis and playtesting for retro game decomps and ports
 </div>
 
-* Create and edit git-friendly, branching input replays for dynamic analysis, rather than committing large blobs of (potentially copyright-violating) reference savestates to your repo.
-* Build caches of incremental memory snapshots on developer machines to quickly navigate to any game state in real-time.
-* Automate regression testing on decomps by running them side-by-side with the original game, interactively or via the headless CLI during CI/CD.
+* Create and edit git-friendly, branching, TAS-style input replays with a convenient "piano-roll" interface.
+* Avoid committing large blobs of (potentially copyright-violating) reference savestates to your repo.
+* Automate regression testing on decomps by running them side-by-side with the original game, interactively or headless for CI/CD.
 * Track and visualize coverage and parity at function and block levels.
-* Cache xrefs of replay frames to executed code blocks, enabling rapid tracing of complex functions and rare logic branches.
+* Cache savestates on developer machines to quickly navigate the game in real-time.
+* Cross-reference replay frames to executed code blocks for quick traces of complex functions and rare logic branches.
 * Connect your AI agent to the MCP, allowing it to:
-  * Jump, step, and trace through metadata-rich gameplay segments
-  * Fuzz and test game logic
-  * Decomp with more accurate comments and symbol names
-  * Learn to play the game or even create whole new input replays on your behalf
-  * Catch exactly when and why a decomp loses parity with the original game
+  * Jump, step, and trace through metadata-rich gameplay segments.
+  * Fuzz and test game logic.
+  * Learn to play the game or even create whole new input replays on your behalf.
+  * Catch exactly when and why a port loses parity with the original game.
+  * Decomp with more accurate comments and symbol names.
 
 ## What this project is for
 
-Decompiling and/or porting a retro game is an arduous task, even with AI assistance:
+Decompiling and porting a retro game is an arduous task, even with AI assistance:
 * Byte-exact decomps are costly and time-consuming, but non-matching decomps can have subtle bugs that need to be tested for.
 * Accurate symbol names and comments usually require interactive, dynamic analysis.
 * Porting is required to avoid emulating the original syscalls on modern hardware, but introduce inaccuracies due to the sensitivity of game logic to clock speeds and vertical refresh rates on original hardware.
 
-These issues require the developer(s) to emulate the games and play them into specific states for dynamic analysis and comparison, often leaving a messy trail of save states on their local machines. These save states are sometimes 16 MB or larger, and often contain copyrighted data, so they cannot be committed to an open-source repo for collaborators. AI agents also tend reference these files in clean-room analysis and documentation, leading to confusing mentions of files called `about_to_land_power_atk_on_abb_lvl_6_again.sav` that don't live in the repo.
+These issues require the developer(s) to emulate the games and play them into specific states for dynamic analysis and comparison, often leaving a messy trail of save states on their local machines. These save states are sometimes 16 MB or larger, and often contain copyrighted data, so they cannot be committed to an open-source repo for collaborators. AI agents also tend to reference these files in clean-room analysis and documentation, leading to confusing mentions of files called `about_to_land_power_atk_on_abb_lvl_6_again.sav` that don't live in the repo.
 
 `decomp-dj` solves these issues by assuming that the baseline -- a ROM and emulator pinned by hash/version -- is input-deterministic (or can reasonably be made so) and therefore all states in the game can be reached within a branching series of input sequences. These sparse, text-based input sequences can be committed to the repo, allowing any collaborators to create, modify, and view them as needed. Playing these sequences back creates a cache of efficiently paged memory snapshots on the local machine, allowing for rapid navigation between game states for dynamic analysis and tracing.
 
-## Supported Sysems
+## Supported Systems
 
 * NES
 * SNES
@@ -40,7 +41,7 @@ These issues require the developer(s) to emulate the games and play them into sp
 
 ## Quick Start
 
-TODO
+1. Download for the relea
 
 ## Tips
 

@@ -25,6 +25,24 @@ git -C "$build/thwaite-nes" checkout -q "$THWAITE_COMMIT"
 if [ "$(uname)" = "Darwin" ]; then
   cc -std=gnu99 -Os -o "$build/thwaite-nes/tools/dte" "$build/thwaite-nes/tools/dte.c"
 fi
+# On Windows, tools/dte reads stdin and writes stdout in text mode, so every 0x0A byte of
+# its binary output comes out as 0D 0A and tools/paginate.py splits the result into the
+# wrong number of lines. Build it with a constructor that puts both in binary mode first.
+case "$(uname)" in
+  MINGW*|MSYS*|CYGWIN*)
+    cat > "$build/dte-binmode.c" <<'EOF'
+#include <fcntl.h>
+#include <io.h>
+#include <stdio.h>
+__attribute__((constructor)) static void dte_binmode(void) {
+  _setmode(_fileno(stdin), _O_BINARY);
+  _setmode(_fileno(stdout), _O_BINARY);
+}
+EOF
+    gcc -static -std=gnu99 -Os -o "$build/thwaite-nes/tools/dte.exe" \
+      "$build/thwaite-nes/tools/dte.c" "$build/dte-binmode.c"
+    ;;
+esac
 # PY: on Windows the makefile would run `py -3`, the Python outside MSYS2, which has no
 # Pillow.
 make -C "$build/thwaite-nes" PY=python3 thwaite.nes

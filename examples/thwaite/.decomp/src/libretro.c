@@ -43,7 +43,7 @@ static void refresh_ram_view(void) { compare_export(&thw_game, ram_view); }
  * voxel (voxel.c) at 4x. */
 #define VOXEL_SCALE 4
 static bool voxel_on;
-static struct voxel_opts voxel_opts = {0.0f, 70.0f, 0.9f, 24.0f, true, 0.2f};
+static struct voxel_opts voxel_opts = {0.0f, 70.0f, 1.0f, 24.0f, true, 0.2f};
 
 static const char *variable(const char *key) {
     struct retro_variable v = {key, NULL};
@@ -116,7 +116,7 @@ void retro_set_environment(retro_environment_t cb) {
         {"thwaite_decomp_render", "Render style; flat|voxel"},
         {"thwaite_decomp_voxel_tilt", "Voxel camera tilt in degrees, positive from below; 0|5|10|15|20|-5|-10|-15|-20"},
         {"thwaite_decomp_voxel_fov", "Voxel camera field of view in degrees; 70|10|30|50|60|80|90"},
-        {"thwaite_decomp_voxel_distance", "Voxel camera distance, percent of filling the width; 90|70|75|80|85|100|110"},
+        {"thwaite_decomp_voxel_distance", "Voxel camera distance, percent of filling the width; 100|70|75|80|85|90|110"},
         {"thwaite_decomp_voxel_ground", "Voxel ground depth in voxels; 24|1|8|16|20|28|32"},
         {"thwaite_decomp_voxel_shadows", "Voxel shadows; on|off"},
         {"thwaite_decomp_voxel_outline", "Voxel outlines (darkening, percent); 20|off|10|30|40"},

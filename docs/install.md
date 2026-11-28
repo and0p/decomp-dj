@@ -157,7 +157,7 @@ connectors/mesen/build.sh --id            # the build id it will report
 | `sameboy` | A C compiler, `hexdump` |
 | `mgba` | A C compiler, cmake |
 | `genesis-plus-gx` | A C compiler |
-| `mupen64plus` | A C and C++ compiler, pkg-config, zlib and libpng (Homebrew's `libpng` on macOS) |
+| `mupen64plus` | A C and C++ compiler, pkg-config, zlib and libpng (Homebrew's `libpng` on macOS), and nasm on x86_64 |
 
 On Windows, run them from MSYS2's MINGW64 shell. `scripts/cores.py run` builds every core
 that is missing and checks each against its example

@@ -3,6 +3,7 @@
 //! doesn't come round and removes it when it does.
 
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::process::Command;
 use std::time::Duration;
 

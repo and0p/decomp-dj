@@ -80,7 +80,8 @@ experimental = true
 [[core]]
 name = "mupen64plus"
 library = "mupen64plus_next_libretro"
-apt = ["pkg-config", "zlib1g-dev", "libpng-dev", "libgl1-mesa-dev"]
+# nasm: the x86_64 recompiler has an assembly file.
+apt = ["pkg-config", "nasm", "zlib1g-dev", "libpng-dev", "libgl1-mesa-dev"]
 brew = ["pkg-config", "libpng"]
 push = []
 experimental = true

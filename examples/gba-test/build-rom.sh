@@ -2,7 +2,21 @@
 # Builds the GBA test ROM and its ELF (the symbol map) into examples/gba-test/build/.
 # Needs LLVM's clang and llvm-objcopy (Homebrew's llvm, or any LLVM with the ARM target)
 # and an ELF linker for ARM: ld.lld, or the rust-lld that comes with Rust.
+#
+# Usage: build-rom.sh [--compile]
+#   The C part is assembled from src/main.s, the compiler's output for src/main.c, so every
+#   LLVM version builds the same ROM (the one config.toml pins): what a compiler makes of
+#   main.c differs from one version to the next.
+#   --compile   compile src/main.c with this machine's clang and write src/main.s again:
+#               after changing main.c. The ROM may then differ (README.md).
 set -euo pipefail
+
+compile=""
+case "${1:-}" in
+  --compile) compile=1 ;;
+  "") ;;
+  *) echo "unknown option $1"; exit 1 ;;
+esac
 
 here="$(cd "$(dirname "$0")" && pwd)"
 build="$here/build"
@@ -33,7 +47,18 @@ asm_flags=(--target=armv4t-none-eabi -mcpu=arm7tdmi -g)
 flags=("${asm_flags[@]}" -ffreestanding -fno-builtin -nostdlib -O2)
 "$clang" "${asm_flags[@]}" -c "$here/src/crt0.s" -o "$build/crt0.o"
 "$clang" "${asm_flags[@]}" -c "$here/src/iwram.s" -o "$build/iwram.o"
-"$clang" "${flags[@]}" -mthumb -c "$here/src/main.c" -o "$build/main.o"
+if [ -n "$compile" ]; then
+  # The same code twice: main.s without debug information, which is what is kept, and
+  # main.o with it, for the ELF.
+  {
+    echo "@ Generated from main.c by \`build-rom.sh --compile\` ($("$clang" --version | sed -n 's/.*version \([0-9.]*\).*/clang \1/p;q')): not edited by hand."
+    echo "@ build-rom.sh assembles this file, so the ROM doesn't depend on the compiler."
+    "$clang" "${flags[@]}" -mthumb -S "$here/src/main.c" -o - | grep -v '^[[:space:]]*\.ident'
+  } > "$here/src/main.s"
+  "$clang" "${flags[@]}" -mthumb -c "$here/src/main.c" -o "$build/main.o"
+else
+  "$clang" "${asm_flags[@]}" -c "$here/src/main.s" -o "$build/main.o"
+fi
 "${link[@]}" -T "$here/src/gba.ld" "$build/crt0.o" "$build/main.o" "$build/iwram.o" -o "$build/gba-test.elf"
 "$objcopy" -O binary "$build/gba-test.elf" "$build/gba-test.gba"
 echo "built $build/gba-test.gba"

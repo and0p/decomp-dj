@@ -365,6 +365,17 @@ mod tests {
         (a, String::from_utf8(io.out).unwrap())
     }
 
+    /// A path with a space in it, as someone would type it: the space escaped where `\` does
+    /// that, the path in quotes on Windows, where `\` separates folders.
+    fn as_typed(p: &Path) -> String {
+        let s = p.display().to_string();
+        if cfg!(unix) {
+            s.replace(' ', "\\ ")
+        } else {
+            format!("\"{s}\"")
+        }
+    }
+
     /// One test: they share $DJ_CORES and $DJ_CORE.
     #[test]
     fn the_questions() {
@@ -383,7 +394,7 @@ mod tests {
         // Everything typed, with answers that are asked for again: no ROM, a ROM that isn't
         // there, a symbol map that isn't there, a yes that isn't one.
         let folder = tmp.join("my proj");
-        let typed = format!("\nnope.nes\n{}\n{}\nA Game\nmesen_libretro\nnope.mlb\n{}\nmaybe\nn\n", rom.display().to_string().replace(' ', "\\ "), folder.display().to_string().replace(' ', "\\ "), tmp.join("game.mlb").display());
+        let typed = format!("\nnope.nes\n{}\n{}\nA Game\nmesen_libretro\nnope.mlb\n{}\nmaybe\nn\n", as_typed(&rom), as_typed(&folder), tmp.join("game.mlb").display());
         let (a, out) = run(&InitArgs::default(), &typed);
         assert_eq!(a, Some(Answers { rom: rom.clone(), dir: folder.clone(), name: Some("A Game".into()), core: Some(core.clone()), symbols: Some(tmp.join("game.mlb")), segment: false }));
         for part in ["it needs the file", "There's no file at nope.nes", "Project name [my proj]: ", "There's no file at nope.mlb", "Answer y or n"] {

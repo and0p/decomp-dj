@@ -68,6 +68,12 @@ jobs:
         continue-on-error: true
         run: cargo clippy --release --locked -- -D warnings
 
+      # scripts/package.sh reads connectors/cores.toml with Python 3.11's tomllib, and
+      # ubuntu-22.04 has 3.10.
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
       - name: Package
         run: bash scripts/package.sh
 

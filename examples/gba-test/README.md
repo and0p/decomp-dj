@@ -48,6 +48,12 @@ and play it: `dj -C examples/gba-test check`, `dj -C examples/gba-test summary`.
   ROM, so it shows as never entered.
 
 The ROM isn't committed (`config.toml` pins its sha256); the ELF is, as `symbols/gba-test.elf`.
-Rebuilding gives the same bytes with the same LLVM (checked with LLVM 23.1.5). Another LLVM
-version can give another ROM: rebuild, copy the new ELF into `symbols/`, update `[rom]
-sha256`, and re-record with `dj clean --accept`.
+
+- **Every LLVM version builds the same ROM.** What a compiler makes of `src/main.c` differs
+  from one version to the next, so `build-rom.sh` doesn't compile it: it assembles
+  `src/main.s`, the compiler's output, which is committed.
+- **After changing `main.c`,** run `./build-rom.sh --compile`. It compiles the C with your
+  clang and writes `main.s` again. The ROM is then another one: copy `build/gba-test.elf`
+  into `symbols/`, update `[rom] sha256`, and re-record with `dj clean --accept`.
+- **The ELF `build-rom.sh` makes without `--compile`** has no line numbers for `main.c`.
+  The one in `symbols/` has them.

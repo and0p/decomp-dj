@@ -47,6 +47,18 @@ typedef ptrdiff_t GLintptr;
 #define GL_RGBA16I 0x8D88
 #define GL_RGBA_INTEGER 0x8D99
 #define GL_CLIP_DISTANCE0 0x3000
+#define GL_DEPTH_COMPONENT 0x1902
+#define GL_DEPTH_COMPONENT24 0x81A6
+#define GL_UNSIGNED_INT 0x1405
+#define GL_DEPTH_ATTACHMENT 0x8D00
+#define GL_FRAMEBUFFER_COMPLETE 0x8CD5
+#define GL_NONE 0
+#define GL_LINEAR 0x2601
+#define GL_LEQUAL 0x0203
+#define GL_TEXTURE_COMPARE_MODE 0x884C
+#define GL_TEXTURE_COMPARE_FUNC 0x884D
+#define GL_COMPARE_REF_TO_TEXTURE 0x884E
+#define GL_POLYGON_OFFSET_FILL 0x8037
 
 #define GL_FUNCS(X) \
     X(void, GenTextures, (GLsizei, GLuint *)) \
@@ -97,7 +109,13 @@ typedef ptrdiff_t GLintptr;
     X(void, UniformMatrix4fv, (GLint, GLsizei, GLboolean, const GLfloat *)) \
     X(void, DepthFunc, (GLenum)) \
     X(void, ClearDepth, (double)) \
-    X(void, DepthMask, (GLboolean))
+    X(void, DepthMask, (GLboolean)) \
+    X(void, GenFramebuffers, (GLsizei, GLuint *)) \
+    X(void, FramebufferTexture2D, (GLenum, GLenum, GLenum, GLuint, GLint)) \
+    X(GLenum, CheckFramebufferStatus, (GLenum)) \
+    X(void, DrawBuffer, (GLenum)) \
+    X(void, ReadBuffer, (GLenum)) \
+    X(void, PolygonOffset, (GLfloat, GLfloat))
 
 #define DECLARE(ret, name, args) extern ret (*gl##name) args;
 GL_FUNCS(DECLARE)

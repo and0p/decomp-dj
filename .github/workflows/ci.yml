@@ -92,6 +92,7 @@ jobs:
         include:
           - { name: linux-x86_64, os: ubuntu-22.04 }
           - { name: macos-arm64, os: macos-15 }
+          - { name: windows-x86_64, os: windows-2022 }
     steps:
       - uses: actions/checkout@v5
 
@@ -105,7 +106,7 @@ jobs:
       - uses: actions/upload-artifact@v5
         with:
           name: dj-${{ matrix.name }}
-          path: target/release/dj
+          path: target/release/dj${{ runner.os == 'Windows' && '.exe' || '' }}
           if-no-files-found: error
           retention-days: 3
 
@@ -137,19 +138,32 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    defaults:
+      run:
+        # bash, or MSYS2's MINGW64 shell on Windows (scripts/cores.py says which).
+        shell: ${{ matrix.shell }}
     steps:
       - uses: actions/checkout@v5
 
       - uses: actions/setup-python@v6
+        if: runner.os != 'Windows'
         with:
           python-version: "3.12"
+
+      # Windows: the cores are built with MinGW, and Python is MSYS2's own. Whatever else a
+      # core needs is installed by `cores.py deps` below.
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows'
+        with:
+          msystem: MINGW64
+          install: git make zip mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-python
 
       - uses: actions/download-artifact@v5
         with:
           name: dj-${{ matrix.system }}
           path: target/release
 
-      - run: chmod +x target/release/dj
+      - run: chmod +x target/release/dj*
 
       - name: Packages the core and its ROM need
         run: python scripts/cores.py deps ${{ matrix.core }}

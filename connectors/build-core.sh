@@ -102,11 +102,29 @@ NOTE
 fi
 
 jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
+windows=""
+case "$(uname -s)" in
+  MINGW* | MSYS*)
+    windows=1
+    # MinGW's own libraries (the C++ runtime, winpthread) go into the core, so it loads on
+    # a machine without MSYS2. The cores' makefiles and CMake add LDFLAGS to their own.
+    export LDFLAGS="-static${LDFLAGS:+ $LDFLAGS}"
+    ;;
+esac
 compile
 
 made=""
 for f in "$BUILT.so" "$BUILT.dylib" "$BUILT.dll"; do
   if [ -f "$f" ]; then
+    if [ -n "$windows" ] && command -v objdump >/dev/null; then
+      # A DLL from MinGW's folder that the core still asks for would be missing on
+      # another machine.
+      needs="$(objdump -p "$f" | sed -n 's/^[[:space:]]*DLL Name: //p' | tr -d '\r' | grep -iE '^(lib(gcc|stdc\+\+|winpthread|png|ssp|gomp)|zlib)' || true)"
+      if [ -n "$needs" ]; then
+        echo "$name: $(basename "$f") needs MinGW's own DLLs, which other machines don't have:" $needs >&2
+        exit 1
+      fi
+    fi
     # Copy to a new file and move it into place. Overwriting the old file in place keeps
     # its inode, and macOS then kills any process that loads it (Code Signature Invalid),
     # because it cached the old file's signature.

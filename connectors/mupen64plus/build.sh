@@ -29,7 +29,12 @@ compile() {
     export CPATH="$png_include${CPATH:+:$CPATH}"
     rm -f mupen64plus_next_libretro.dylib   # link again: make doesn't see changed flags
   fi
-  make -j"$jobs" SYSTEM_ZLIB=1 SYSTEM_LIBPNG=1
+  case "$(uname -s)" in
+    # Windows builds the core's own zlib and libpng, so the DLL needs neither installed.
+    # The makefile picks its Windows settings from MSYSTEM (MSYS2's MINGW64 shell).
+    MINGW* | MSYS*) make -j"$jobs" ;;
+    *) make -j"$jobs" SYSTEM_ZLIB=1 SYSTEM_LIBPNG=1 ;;
+  esac
 }
 
 . "$(dirname "$0")/../build-core.sh"

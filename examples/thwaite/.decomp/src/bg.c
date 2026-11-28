@@ -50,6 +50,8 @@ void draw_game_bg(struct game *g) {
     for (int row = 0; row < 24; row++)
         for (int col = 0; col < 32; col++)
             gfx_put_tile(x, col, row, col == STAR_ROW_X[row] - 1 ? (uint8_t)((row & 15) | 8) : 0, 0, 0);
+    x->ground_row = 26;   /* rows 26-29 */
+    x->ground_rows = 4;
     for (int y = 4; y >= 1; y--) {
         uint8_t a = (uint8_t)(((y << 1) & 6) | 4);
         for (int col = 0; col < 32; col++) gfx_put_tile(x, col, 26 + (4 - y), (uint8_t)(a ^ (col & 3)), 0, 0);

@@ -38,6 +38,10 @@ struct gfx {
     uint8_t split_row;              /* 0: none; else from this tile row down, scroll x is... */
     uint16_t split_scroll_x;        /* ...this (the cutscenes reset it mid-frame) */
     bool bg_on, sprites_on;
+    /* For the voxel picture only: the BG rows that are ground, which it extrudes back into
+     * the scene ([ground_row, ground_row + ground_rows)). 0 rows: none. Set by whatever
+     * draws the ground; filling a nametable clears it. */
+    uint8_t ground_row, ground_rows;
 };
 
 /* Blank map (tile 0, palette 0, table 0), sprites hidden, rendering on. */

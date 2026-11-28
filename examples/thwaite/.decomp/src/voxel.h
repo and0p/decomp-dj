@@ -9,9 +9,12 @@
 #include "gfx.h"
 
 struct voxel_opts {
-    float tilt_deg;   /* about the x axis: the bottom of the screen nearer */
-    float fov_deg;    /* vertical */
-    float outline;    /* how much a voxel's edges darken, 0-1 */
+    float tilt_deg;       /* about the x axis, around the screen's middle: positive, the camera below */
+    float fov_deg;        /* vertical */
+    float distance;       /* the camera's distance, as a fraction of the one where the screen just fills the width */
+    float ground_depth;   /* how far back the ground goes, in voxels (1: not at all) */
+    bool shadows;         /* a light from 45 degrees, up and to the left, casting shadows */
+    float outline;        /* how much a voxel's edges darken, 0-1 */
 };
 
 /* After gl.c has loaded the functions and CHR. `program` builds a GL program, and puts any

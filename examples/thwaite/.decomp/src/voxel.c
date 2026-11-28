@@ -10,9 +10,14 @@
  *   texture (x, y, attributes, depth) sorted by tile; a tile's instances are one
  *   glDrawArraysInstanced. (Instanced attributes would need GL 3.3; the context is 3.2.)
  * - Layers are slabs in z: sprites behind the BG at -1..0, the BG at 0..1, sprites in front
- *   at 1..2, lower OAM indices a little nearer. The depth test does the priority.
- * - The backdrop (palette entry 0) is a rectangle the size of the screen behind it all;
- *   around it, where the tilted screen doesn't reach, is black.
+ *   at 1..2, lower OAM indices a little nearer. The depth test does the priority. The rows
+ *   the game marks as ground (gfx.ground_row) go back further: a floor the scene stands on.
+ * - The camera is at the height of the screen's middle, looking straight at it, a little
+ *   closer than where the screen would just fill the width, with a wide field of view: the
+ *   floor below eye level shows its top.
+ * - Light comes from 45 degrees up and 45 to the left, in front. A shadow map (the scene's
+ *   depth seen from the light) darkens what something else hides from it.
+ * - The backdrop (palette entry 0) is the clear colour.
  * - Coordinates are NES pixels: x right, y down (the vertex shader turns y up), z toward
  *   the camera.
  */
@@ -40,14 +45,22 @@ enum { F_FRONT, F_LEFT, F_RIGHT, F_TOP, F_BOTTOM };
 #define INST_W 64
 #define INST_H 32
 #define MAX_INST (INST_W * INST_H)
+#define SHADOW_SIZE 2048
+#define DEEP 32   /* an instance's attr bit: a ground cell */
+#define BACKING TILES   /* the mesh, and sort key, for the backdrop-coloured square behind a ground cell's holes */
+
+/* Toward the light: 45 degrees up, 45 degrees to the left of straight ahead. */
+static const float LIGHT[3] = {-0.5f, 0.70710678f, 0.5f};
 
 static struct {
     bool ready;
-    GLuint prog, vao, vbo, inst_tex;
-    GLuint back_prog, back_vao;
-    GLint u_back_vp, u_back_color;
-    GLint u_tile, u_first, u_vp, u_pal, u_outline, u_sprite_base;
-    unsigned first[TILES], count[TILES];   /* each tile's vertices */
+    GLuint prog, depth_prog, vao, vbo, inst_tex, shadow_tex, shadow_fbo;
+    GLint u_tile, u_first, u_vp, u_pal, u_outline, u_ground, u_light_vp, u_light_dir, u_shadows;
+    GLint d_tile, d_first, d_vp, d_ground;   /* the depth program's */
+    GLint u_backing;
+    /* each tile's vertices; [BACKING] is one square, a tile's size, for a ground cell's holes */
+    unsigned first[TILES + 1], count[TILES + 1];
+    bool holes[TILES];   /* the tile has transparent pixels */
 } V;
 
 static const char *VS =
@@ -57,9 +70,12 @@ static const char *VS =
     "uniform isampler2D inst;\n"
     "uniform int first;\n"
     "uniform mat4 vp;\n"
+    "uniform float ground_depth;\n"
     "out vec3 v_local;    // the position in the tile, after the flips\n"
+    "out vec3 v_world;\n"
+    "out float v_dz;      // voxels back from the slab's front\n"
     "flat out ivec2 v_texel, v_cell;\n"
-    "flat out int v_face, v_pal;\n"
+    "flat out int v_face, v_pal, v_deep;\n"
     "void main() {\n"
     "    int i = first + gl_InstanceID;\n"
     "    ivec4 d = texelFetch(inst, ivec2(i & 63, i >> 6), 0);   // x, y, attr, z (1/1000 px)\n"
@@ -73,52 +89,70 @@ static const char *VS =
     "    gl_ClipDistance[1] = 256.0 - s.x;\n"
     "    gl_ClipDistance[2] = s.y;\n"
     "    gl_ClipDistance[3] = 240.0 - s.y;\n"
-    "    gl_Position = vp * vec4(s.x, -s.y, float(d.w) / 1000.0 + p.z, 1.0);\n"
+    "    bool deep = (d.z & 32) != 0;\n"
+    "    v_dz = (1.0 - p.z) * (deep ? ground_depth : 1.0);\n"
+    "    v_world = vec3(s.x, -s.y, float(d.w) / 1000.0 + 1.0 - v_dz);\n"
+    "    gl_Position = vp * vec4(v_world, 1.0);\n"
     "    v_local = p;\n"
     "    v_texel = ivec2(a_texel);\n"
     "    v_cell = cell;\n"
     "    v_face = face;\n"
     "    v_pal = (d.z & 3) * 4 + ((d.z & 16) != 0 ? 16 : 0);\n"
+    "    v_deep = deep ? 1 : 0;\n"
     "}\n";
 
 static const char *FS =
     "#version 150\n"
     "uniform usampler2D chr;\n"
+    "uniform sampler2DShadow shadow_map;\n"
     "uniform int tile;\n"
     "uniform vec3 pal[32];\n"
     "uniform float outline;   // how much a voxel's edge darkens (0: none)\n"
+    "uniform mat4 light_vp;\n"
+    "uniform vec3 light_dir;  // toward the light\n"
+    "uniform int shadows;\n"
+    "uniform int backing;     // drawing the squares behind the ground's holes\n"
     "in vec3 v_local;\n"
+    "in vec3 v_world;\n"
+    "in float v_dz;\n"
     "flat in ivec2 v_texel, v_cell;\n"
-    "flat in int v_face, v_pal;\n"
+    "flat in int v_face, v_pal, v_deep;\n"
     "out vec4 frag;\n"
-    "const float LIGHT[5] = float[5](1.0, 0.86, 0.68, 1.12, 0.58);\n"
+    "const vec3 NORMAL[5] = vec3[5](vec3(0, 0, 1), vec3(-1, 0, 0), vec3(1, 0, 0), vec3(0, 1, 0), vec3(0, -1, 0));\n"
     "void main() {\n"
-    "    ivec2 at = ivec2((tile & 15) * 8 + v_texel.x, (tile >> 4) * 8 + v_texel.y);\n"
-    "    int v = int(texelFetch(chr, at, 0).r);\n"
-    "    vec3 c = pal[v_pal + v] * LIGHT[v_face];\n"
+    "    ivec2 t = v_texel;\n"
+    "    int v = int(texelFetch(chr, ivec2((tile & 15) * 8 + t.x, (tile >> 4) * 8 + t.y), 0).r);\n"
+    "    // the ground's top: the tile's rows again, going back (where that row is opaque)\n"
+    "    if (v_deep != 0 && v_face == 3) {\n"
+    "        int r = (t.y + int(v_dz)) & 7;\n"
+    "        int w = int(texelFetch(chr, ivec2((tile & 15) * 8 + t.x, (tile >> 4) * 8 + r), 0).r);\n"
+    "        if (w != 0) v = w;\n"
+    "    }\n"
+    "    if (backing != 0) v = 0;   // the backdrop's colour\n"
+    "    vec3 c = pal[v_pal + v];\n"
+    "    vec3 n = NORMAL[v_face];\n"
+    "    float lit = max(dot(n, light_dir), 0.0);\n"
+    "    if (shadows != 0 && lit > 0.0) {\n"
+    "        vec4 l = light_vp * vec4(v_world + n * 0.3, 1.0);\n"
+    "        vec3 sc = l.xyz / l.w * 0.5 + 0.5;\n"
+    "        lit *= texture(shadow_map, vec3(sc.xy, sc.z - 0.0008));\n"
+    "    }\n"
+    "    // ambient plus direct, scaled so a lit front face keeps the palette's colour\n"
+    "    c *= (0.62 + 0.5 * lit) / 0.87;\n"
     "    // where in its voxel this fragment is, along the face's two axes (0-1)\n"
     "    vec2 q = v_face == 0 ? v_local.xy - vec2(v_cell)\n"
-    "           : v_face < 3  ? vec2(v_local.y - float(v_cell.y), v_local.z)\n"
-    "                         : vec2(v_local.x - float(v_cell.x), v_local.z);\n"
+    "           : v_face < 3  ? vec2(v_local.y - float(v_cell.y), fract(v_dz))\n"
+    "                         : vec2(v_local.x - float(v_cell.x), fract(v_dz));\n"
     "    vec2 edge = min(q, 1.0 - q) / max(fwidth(q), vec2(1e-4));   // output pixels to the edge\n"
-    "    float e = smoothstep(0.0, 1.25, min(edge.x, edge.y));\n"
+    "    float e = backing != 0 ? 1.0 : smoothstep(0.0, 1.25, min(edge.x, edge.y));\n"
     "    c *= mix(1.0 - outline, 1.0, e);\n"
     "    frag = vec4(min(c, vec3(1.0)), 1.0);\n"
     "}\n";
 
-/* The backdrop: the screen's rectangle, behind the slabs. */
-static const char *VS_BACK =
+/* The shadow pass: depth only. */
+static const char *FS_DEPTH =
     "#version 150\n"
-    "uniform mat4 vp;\n"
-    "void main() {\n"
-    "    vec2 c = vec2(float(gl_VertexID & 1) * 256.0, float(gl_VertexID >> 1) * 240.0);\n"
-    "    gl_Position = vp * vec4(c.x, -c.y, -1.5, 1.0);\n"
-    "}\n";
-static const char *FS_BACK =
-    "#version 150\n"
-    "uniform vec3 color;\n"
-    "out vec4 frag;\n"
-    "void main() { frag = vec4(color, 1.0); }\n";
+    "void main() {}\n";
 
 /* ---- Meshes from CHR ------------------------------------------------------------------- */
 
@@ -168,12 +202,38 @@ static unsigned build_meshes(struct vtx *out) {
                 }
             }
         V.count[t] = n - V.first[t];
+        unsigned opaque = 0;
+        for (int y = 0; y < 8; y++)
+            for (int x = 0; x < 8; x++) opaque += chr_at(t, x, y) != 0;
+        V.holes[t] = opaque < 64;
     }
+    /* BACKING: a front face the size of a tile, a voxel back from a ground cell's front */
+    V.first[BACKING] = n;
+    static const uint8_t SQUARE[4][3] = {{0, 0, 0}, {8, 0, 0}, {8, 8, 0}, {0, 8, 0}};
+    if (out) quad(out, &n, SQUARE, F_FRONT, 0, 0);
+    else n += 6;
+    V.count[BACKING] = 6;
     return n;
+}
+
+/* Binds the vertex attributes' locations and links again. */
+static bool relink(GLuint p) {
+    glBindAttribLocation(p, 0, "a_pos");
+    glBindAttribLocation(p, 1, "a_texel");
+    glLinkProgram(p);
+    GLint ok = 0;
+    glGetProgramiv(p, GL_LINK_STATUS, &ok);
+    return ok != 0;
 }
 
 bool voxel_init(char *error, size_t error_len, unsigned (*program)(const char *, const char *)) {
     memset(&V, 0, sizeof V);
+    V.prog = program(VS, FS);
+    if (!error[0] && !relink(V.prog)) snprintf(error, error_len, "the voxel program doesn't link");
+    if (!error[0]) V.depth_prog = program(VS, FS_DEPTH);
+    if (!error[0] && !relink(V.depth_prog)) snprintf(error, error_len, "the voxel shadow program doesn't link");
+    if (error[0]) return false;
+
     unsigned n = build_meshes(NULL);
     struct vtx *verts = malloc(n * sizeof *verts);
     if (!verts) {
@@ -181,39 +241,16 @@ bool voxel_init(char *error, size_t error_len, unsigned (*program)(const char *,
         return false;
     }
     build_meshes(verts);
-
-    V.prog = program(VS, FS);
-    if (!error[0]) {
-        glBindAttribLocation(V.prog, 0, "a_pos");
-        glBindAttribLocation(V.prog, 1, "a_texel");
-        glLinkProgram(V.prog);
-        GLint ok = 0;
-        glGetProgramiv(V.prog, GL_LINK_STATUS, &ok);
-        if (!ok) snprintf(error, error_len, "the voxel program doesn't link");
-    }
-    if (error[0]) {
-        free(verts);
-        return false;
-    }
-    V.back_prog = program(VS_BACK, FS_BACK);
-    if (error[0]) {
-        free(verts);
-        return false;
-    }
-    V.u_back_vp = glGetUniformLocation(V.back_prog, "vp");
-    V.u_back_color = glGetUniformLocation(V.back_prog, "color");
-    glGenVertexArrays(1, &V.back_vao);
     glGenVertexArrays(1, &V.vao);
     glBindVertexArray(V.vao);
     glGenBuffers(1, &V.vbo);
     glBindBuffer(GL_ARRAY_BUFFER, V.vbo);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(n * sizeof *verts), verts, 0x88E4 /* GL_STATIC_DRAW */);
     free(verts);
-    GLint a_pos = 0, a_texel = 1;
-    glVertexAttribIPointer((GLuint)a_pos, 4, GL_UNSIGNED_BYTE, sizeof(struct vtx), (const void *)0);
-    glEnableVertexAttribArray((GLuint)a_pos);
-    glVertexAttribIPointer((GLuint)a_texel, 2, GL_UNSIGNED_BYTE, sizeof(struct vtx), (const void *)4);
-    glEnableVertexAttribArray((GLuint)a_texel);
+    glVertexAttribIPointer(0, 4, GL_UNSIGNED_BYTE, sizeof(struct vtx), (const void *)0);
+    glEnableVertexAttribArray(0);
+    glVertexAttribIPointer(1, 2, GL_UNSIGNED_BYTE, sizeof(struct vtx), (const void *)4);
+    glEnableVertexAttribArray(1);
     glBindVertexArray(0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
 
@@ -223,14 +260,50 @@ bool voxel_init(char *error, size_t error_len, unsigned (*program)(const char *,
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16I, INST_W, INST_H, 0, GL_RGBA_INTEGER, GL_SHORT, NULL);
 
+    /* the shadow map: a depth texture, compared when sampled (with linear filtering, four
+     * comparisons blended) */
+    glGenTextures(1, &V.shadow_tex);
+    glBindTexture(GL_TEXTURE_2D, V.shadow_tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, SHADOW_SIZE, SHADOW_SIZE, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glGenFramebuffers(1, &V.shadow_fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, V.shadow_fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, V.shadow_tex, 0);
+    glDrawBuffer(GL_NONE);
+    glReadBuffer(GL_NONE);
+    bool complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (!complete) {
+        snprintf(error, error_len, "the voxel shadow map's framebuffer isn't complete");
+        return false;
+    }
+
     glUseProgram(V.prog);
     glUniform1i(glGetUniformLocation(V.prog, "chr"), 0);
     glUniform1i(glGetUniformLocation(V.prog, "inst"), 3);
+    glUniform1i(glGetUniformLocation(V.prog, "shadow_map"), 4);
+    glUniform3fv(glGetUniformLocation(V.prog, "light_dir"), 1, LIGHT);
     V.u_tile = glGetUniformLocation(V.prog, "tile");
     V.u_first = glGetUniformLocation(V.prog, "first");
     V.u_vp = glGetUniformLocation(V.prog, "vp");
     V.u_pal = glGetUniformLocation(V.prog, "pal");
     V.u_outline = glGetUniformLocation(V.prog, "outline");
+    V.u_ground = glGetUniformLocation(V.prog, "ground_depth");
+    V.u_light_vp = glGetUniformLocation(V.prog, "light_vp");
+    V.u_shadows = glGetUniformLocation(V.prog, "shadows");
+    V.u_backing = glGetUniformLocation(V.prog, "backing");
+    glUseProgram(V.depth_prog);
+    glUniform1i(glGetUniformLocation(V.depth_prog, "inst"), 3);
+    V.d_tile = glGetUniformLocation(V.depth_prog, "tile");
+    V.d_first = glGetUniformLocation(V.depth_prog, "first");
+    V.d_vp = glGetUniformLocation(V.depth_prog, "vp");
+    V.d_ground = glGetUniformLocation(V.depth_prog, "ground_depth");
     glUseProgram(0);
     V.ready = true;
     return true;
@@ -238,41 +311,58 @@ bool voxel_init(char *error, size_t error_len, unsigned (*program)(const char *,
 
 void voxel_destroy(void) { memset(&V, 0, sizeof V); }
 
-/* ---- The camera ------------------------------------------------------------------------ */
+/* ---- The camera and the light ------------------------------------------------------------ */
 
-static void mat_mul(float out[16], const float a[16], const float b[16]) {   /* column-major */
+/* Matrices are column-major, as GL takes them. */
+static void mat_mul(float out[16], const float a[16], const float b[16]) {
     float r[16];
     for (int c = 0; c < 4; c++)
         for (int k = 0; k < 4; k++) r[c * 4 + k] = a[0 * 4 + k] * b[c * 4 + 0] + a[1 * 4 + k] * b[c * 4 + 1] + a[2 * 4 + k] * b[c * 4 + 2] + a[3 * 4 + k] * b[c * 4 + 3];
     memcpy(out, r, sizeof r);
 }
 
-/* The view-projection: perspective, tilted about the x axis so the bottom of the screen is
- * nearest (a negative tilt: the top, the camera above looking down). The camera looks at the
- * nearer edge's row from as far as makes that row just fill the width, and the picture is
- * shifted up or down to put that edge on the screen's; the far edge recedes into the
- * backdrop. */
+static void transform(const float m[16], const float p[3], float out[4]) {
+    for (int r = 0; r < 4; r++) out[r] = m[0 * 4 + r] * p[0] + m[1 * 4 + r] * p[1] + m[2 * 4 + r] * p[2] + m[3 * 4 + r];
+}
+
+static void normalize(float v[3]) {
+    float l = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    v[0] /= l, v[1] /= l, v[2] /= l;
+}
+
+static void cross(const float a[3], const float b[3], float out[3]) {
+    out[0] = a[1] * b[2] - a[2] * b[1];
+    out[1] = a[2] * b[0] - a[0] * b[2];
+    out[2] = a[0] * b[1] - a[1] * b[0];
+}
+
+static void look_at(float m[16], const float eye[3], const float at[3], const float up[3]) {
+    float f[3] = {at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]}, s[3], u[3];
+    normalize(f);
+    cross(f, up, s);
+    normalize(s);
+    cross(s, f, u);
+    float v[16] = {
+        s[0], u[0], -f[0], 0,
+        s[1], u[1], -f[1], 0,
+        s[2], u[2], -f[2], 0,
+        -(s[0] * eye[0] + s[1] * eye[1] + s[2] * eye[2]), -(u[0] * eye[0] + u[1] * eye[1] + u[2] * eye[2]),
+        f[0] * eye[0] + f[1] * eye[1] + f[2] * eye[2], 1,
+    };
+    memcpy(m, v, sizeof v);
+}
+
+/* The view-projection: from the height of the screen's middle (or tilted about it), looking
+ * at it, at `distance` times the distance where the screen's front just fills the width. */
 static void camera(float vp[16], const struct voxel_opts *o, float aspect) {
-    const float PIVOT_ROW = o->tilt_deg >= 0.0f ? 240.0f : 0.0f;
     float t = o->tilt_deg * 3.14159265f / 180.0f;
     float f = 1.0f / tanf(o->fov_deg * 3.14159265f / 360.0f);
-    float d = 128.0f * f / aspect;
-    /* eye, looking at the pivot (x 128, on the BG's front face, z 1) */
-    float tx = 128.0f, ty = -PIVOT_ROW, tz = 1.0f;
-    float ex = tx, ey = ty - d * sinf(t), ez = tz + d * cosf(t);
-    /* look-at basis: forward (eye to target), right, up */
-    float fx = tx - ex, fy = ty - ey, fz = tz - ez;
-    float fl = sqrtf(fx * fx + fy * fy + fz * fz);
-    fx /= fl, fy /= fl, fz /= fl;
-    float rx = 1, ry = 0, rz = 0;   /* forward has no x, so right is +x */
-    float ux = ry * fz - rz * fy, uy = rz * fx - rx * fz, uz = rx * fy - ry * fx;
-    float view[16] = {
-        rx, ux, -fx, 0,
-        ry, uy, -fy, 0,
-        rz, uz, -fz, 0,
-        -(rx * ex + ry * ey + rz * ez), -(ux * ex + uy * ey + uz * ez), (fx * ex + fy * ey + fz * ez), 1,
-    };
-    float n = d * 0.25f, fa = d * 4.0f;
+    float d = o->distance * 128.0f * f / aspect;
+    const float at[3] = {128.0f, -120.0f, 1.0f}, up[3] = {0, 1, 0};
+    const float eye[3] = {at[0], at[1] - d * sinf(t), at[2] + d * cosf(t)};
+    float view[16];
+    look_at(view, eye, at, up);
+    float n = d * 0.1f, fa = d + o->ground_depth + 300.0f;
     float proj[16] = {
         f / aspect, 0, 0, 0,
         0, f, 0, 0,
@@ -280,18 +370,32 @@ static void camera(float vp[16], const struct voxel_opts *o, float aspect) {
         0, 0, 2 * fa * n / (n - fa), 0,
     };
     mat_mul(vp, proj, view);
-    /* where the plane's top and bottom rows land, unshifted */
-    float ndc[2];
-    const float rows[2] = {0.0f, 240.0f};
-    for (int k = 0; k < 2; k++) {
-        float p[4] = {128.0f, -rows[k], 1.0f, 1.0f}, c[4];
-        for (int r = 0; r < 4; r++) c[r] = vp[0 * 4 + r] * p[0] + vp[1 * 4 + r] * p[1] + vp[2 * 4 + r] * p[2] + vp[3 * 4 + r] * p[3];
-        ndc[k] = c[1] / c[3];
+}
+
+/* The light's view-projection: orthographic along LIGHT, just taking in the scene's box. */
+static void light_camera(float vp[16], const struct voxel_opts *o) {
+    float back = o->ground_depth + 1.0f;
+    const float c[3] = {128.0f, -120.0f, 1.0f - back / 2.0f}, up[3] = {0, 1, 0};
+    const float eye[3] = {c[0] + LIGHT[0] * 500.0f, c[1] + LIGHT[1] * 500.0f, c[2] + LIGHT[2] * 500.0f};
+    float view[16];
+    look_at(view, eye, c, up);
+    float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
+    for (int k = 0; k < 8; k++) {
+        float p[3] = {(k & 1) ? 256.0f : 0.0f, (k & 2) ? -240.0f : 0.0f, (k & 4) ? 1.0f - back : 2.5f}, q[4];
+        transform(view, p, q);
+        for (int a = 0; a < 3; a++) {
+            if (q[a] < lo[a]) lo[a] = q[a];
+            if (q[a] > hi[a]) hi[a] = q[a];
+        }
     }
-    /* the nearer edge on the screen's edge: the bottom when the camera is below (tilt > 0),
-     * the top when it is above; the far edge recedes into the backdrop */
-    float s = o->tilt_deg > 0.0f ? -1.0f - ndc[1] : o->tilt_deg < 0.0f ? 1.0f - ndc[0] : -(ndc[0] + ndc[1]) / 2.0f;
-    for (int c = 0; c < 4; c++) vp[c * 4 + 1] += s * vp[c * 4 + 3];   /* y += s * w */
+    float l = lo[0] - 1, r = hi[0] + 1, b = lo[1] - 1, t = hi[1] + 1, n = -hi[2] - 1, f = -lo[2] + 1;
+    float proj[16] = {
+        2 / (r - l), 0, 0, 0,
+        0, 2 / (t - b), 0, 0,
+        0, 0, -2 / (f - n), 0,
+        -(r + l) / (r - l), -(t + b) / (t - b), -(f + n) / (f - n), 1,
+    };
+    mat_mul(vp, proj, view);
 }
 
 /* ---- A frame --------------------------------------------------------------------------- */
@@ -319,8 +423,13 @@ bool voxel_draw(const struct gfx *g, uintptr_t fbo, int w, int h, const float pa
                 const struct gfx_cell *c = &g->map[row][col];
                 int tile = (c->table & 1) * 256 + c->tile;
                 if (!V.count[tile]) continue;
+                bool deep = row >= g->ground_row && row < g->ground_row + g->ground_rows;
                 tile_of[n] = (uint16_t)tile;
-                list[n++] = (struct inst){(int16_t)x, (int16_t)y, (int16_t)(c->palette & 3), 0};
+                list[n++] = (struct inst){(int16_t)x, (int16_t)y, (int16_t)((c->palette & 3) | (deep ? DEEP : 0)), 0};
+                if (deep && V.holes[tile] && n < MAX_INST) {   /* (a slab one voxel deep: its back is the front's) */
+                    tile_of[n] = BACKING;
+                    list[n++] = (struct inst){(int16_t)x, (int16_t)y, (int16_t)(c->palette & 3), 0};
+                }
             }
         }
     }
@@ -338,26 +447,13 @@ bool voxel_draw(const struct gfx *g, uintptr_t fbo, int w, int h, const float pa
     }
 
     /* sort by tile (counting sort) */
-    static unsigned start[TILES + 1];
+    static unsigned start[TILES + 2];
     memset(start, 0, sizeof start);
     for (unsigned i = 0; i < n; i++) start[tile_of[i] + 1]++;
-    for (int t = 0; t < TILES; t++) start[t + 1] += start[t];
-    static unsigned at[TILES];
+    for (int t = 0; t <= TILES; t++) start[t + 1] += start[t];
+    static unsigned at[TILES + 1];
     memcpy(at, start, sizeof at);
     for (unsigned i = 0; i < n; i++) sorted[at[tile_of[i]]++] = list[i];
-
-    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)fbo);
-    glViewport(0, 0, w, h);
-    glDisable(GL_SCISSOR_TEST);
-    glDisable(GL_BLEND);
-    glDisable(GL_CULL_FACE);
-    glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_LESS);
-    glDepthMask(1);
-    for (int k = 0; k < 4; k++) glEnable(GL_CLIP_DISTANCE0 + (GLenum)k);
-    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-    glClearDepth(1.0);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
     glActiveTexture(GL_TEXTURE0 + 3);
     glBindTexture(GL_TEXTURE_2D, V.inst_tex);
@@ -369,25 +465,68 @@ bool voxel_draw(const struct gfx *g, uintptr_t fbo, int w, int h, const float pa
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glActiveTexture(GL_TEXTURE0);
 
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glDepthMask(1);
+    glClearDepth(1.0);
+    for (int k = 0; k < 4; k++) glEnable(GL_CLIP_DISTANCE0 + (GLenum)k);
+    float ground = o->ground_depth < 1.0f ? 1.0f : o->ground_depth;
+    glBindVertexArray(V.vao);
+
+    /* the shadow map: the scene's depth from the light */
+    float light_vp[16];
+    light_camera(light_vp, o);
+    if (o->shadows) {
+        glBindFramebuffer(GL_FRAMEBUFFER, V.shadow_fbo);
+        glViewport(0, 0, SHADOW_SIZE, SHADOW_SIZE);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        glEnable(GL_POLYGON_OFFSET_FILL);
+        glPolygonOffset(1.5f, 3.0f);
+        glUseProgram(V.depth_prog);
+        glUniformMatrix4fv(V.d_vp, 1, 0, light_vp);
+        glUniform1f(V.d_ground, ground);
+        for (int t = 0; t <= TILES; t++) {
+            unsigned k = start[t + 1] - start[t];
+            if (!k) continue;
+            glUniform1i(V.d_tile, t);
+            glUniform1i(V.d_first, (GLint)start[t]);
+            glDrawArraysInstanced(GL_TRIANGLES, (GLint)V.first[t], (GLsizei)V.count[t], (GLsizei)k);
+        }
+        glDisable(GL_POLYGON_OFFSET_FILL);
+    }
+
+    /* the picture */
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)fbo);
+    glViewport(0, 0, w, h);
+    glClearColor(pal[0], pal[1], pal[2], 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glActiveTexture(GL_TEXTURE0 + 4);
+    glBindTexture(GL_TEXTURE_2D, V.shadow_tex);
+    glActiveTexture(GL_TEXTURE0);
+
     float vp[16];
     camera(vp, o, (float)w / (float)h);
-    glUseProgram(V.back_prog);
-    glUniformMatrix4fv(V.u_back_vp, 1, 0, vp);
-    glUniform3fv(V.u_back_color, 1, pal);
-    glBindVertexArray(V.back_vao);
-    glDrawArrays(0x0005 /* GL_TRIANGLE_STRIP */, 0, 4);
     glUseProgram(V.prog);
     glUniformMatrix4fv(V.u_vp, 1, 0, vp);
+    glUniformMatrix4fv(V.u_light_vp, 1, 0, light_vp);
+    glUniform1i(V.u_shadows, o->shadows);
     glUniform3fv(V.u_pal, 32, pal);
     glUniform1f(V.u_outline, o->outline);
-    glBindVertexArray(V.vao);
-    for (int t = 0; t < TILES; t++) {
+    glUniform1f(V.u_ground, ground);
+    for (int t = 0; t <= TILES; t++) {
         unsigned k = start[t + 1] - start[t];
         if (!k) continue;
-        glUniform1i(V.u_tile, t);
+        glUniform1i(V.u_backing, t == BACKING);
+        glUniform1i(V.u_tile, t == BACKING ? 0 : t);
         glUniform1i(V.u_first, (GLint)start[t]);
         glDrawArraysInstanced(GL_TRIANGLES, (GLint)V.first[t], (GLsizei)V.count[t], (GLsizei)k);
     }
+    glActiveTexture(GL_TEXTURE0 + 4);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE0);
     glBindVertexArray(0);
     glUseProgram(0);
     for (int k = 0; k < 4; k++) glDisable(GL_CLIP_DISTANCE0 + (GLenum)k);

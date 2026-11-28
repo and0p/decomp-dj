@@ -1,8 +1,8 @@
 # Builds the portable ZIPs for Linux, macOS and Windows and puts them, with their SHA-256
-# sums, on a draft GitHub release, to check and publish by hand. The Linux and macOS ZIPs
-# carry the cores connectors/cores.toml lists for bundling, built here from the connectors;
-# each core's source goes on the release as a tarball. (Windows has no cores yet.) Runs when a version tag
-# (v0.1.0) is pushed, or by hand from the Actions tab (which builds the ZIPs as artifacts
+# sums, on a draft GitHub release, to check and publish by hand. Each ZIP carries the cores
+# connectors/cores.toml lists for bundling, built here from the connectors (on Windows, with
+# MinGW in MSYS2); each core's source goes on the release as a tarball. Runs when a version
+# tag (v0.1.0) is pushed, or by hand from the Actions tab (which builds the ZIPs as artifacts
 # without a release).
 name: Release
 
@@ -51,9 +51,27 @@ jobs:
         if: runner.os != 'Windows'
         run: bash scripts/package.sh --build --cores
 
-      - name: Build and package
+      # Windows: dj is built with Rust's own (MSVC) toolchain, and the cores with MinGW in
+      # MSYS2's shell, which also has the Python and zip the packaging needs.
+      - name: Build
         if: runner.os == 'Windows'
-        run: bash scripts/package.sh --build
+        run: cargo build --release --locked
+
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows'
+        with:
+          msystem: MINGW64
+          install: git make zip mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-python
+
+      - name: What the cores need (Windows)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: python scripts/cores.py deps --bundled
+
+      - name: Package, with the cores (Windows)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: bash scripts/package.sh --cores
 
       # The cores' source is the same on every system: made once.
       - name: The cores' source
@@ -94,7 +112,7 @@ jobs:
             dist/SHA256SUMS
           body: |
             Portable builds: unzip and run `dj` (the command line) or `dj-gui` (`decomp-dj.app` on macOS). Nothing to install.
-            The Linux and macOS ZIPs include libretro cores built with decomp-dj's connectors, in `cores/`; the Windows ZIP has none yet (see `connectors/README.md` to build one).
+            Each ZIP includes libretro cores built with decomp-dj's connectors, in `cores/` (`connectors/README.md` says how to build one yourself).
             macOS: the app isn't signed with a Developer ID; after unzipping, run `xattr -dr com.apple.quarantine decomp-dj-*` once, or right-click the app and choose Open.
             Check a download against `SHA256SUMS`.
             decomp-dj is MIT (`LICENSE.txt` in each ZIP); its source for this release is the `${{ github.ref_name }}` tag of this repository. The cores are separate programs under their own licences (`cores/<core>.LICENSE.txt`), and each core's complete source as built is a `*-source.tar.gz` file on this release (`cores/README.txt` says which).

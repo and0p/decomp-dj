@@ -102,7 +102,7 @@ struct bg_update {
     uint8_t end_marker;
 };
 
-#define THW_STATE_VERSION 4
+#define THW_STATE_VERSION 5
 
 struct game {
     uint32_t version;          /* THW_STATE_VERSION, so an old save state is refused */

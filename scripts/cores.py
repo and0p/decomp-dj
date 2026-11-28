@@ -9,7 +9,8 @@ the example's ROM, and a replay of the example from power-on with every hash com
   scripts/cores.py rom CORE             build the example's ROM
   scripts/cores.py check CORE           replay the example and check the connector's flags
   scripts/cores.py deps CORE            install the packages the core and its ROM need
-                                        (apt on Linux, Homebrew on macOS, pip)
+                                        (apt on Linux, Homebrew on macOS, pacman in MSYS2
+                                        on Windows, pip)
   scripts/cores.py deps --bundled       the same for every core a release's ZIP carries
   scripts/cores.py bundle [--build]     the cores a release's ZIP carries, one per line as
                                         `name library build-id`; --build builds the
@@ -19,13 +20,15 @@ the example's ROM, and a replay of the example from power-on with every hash com
   scripts/cores.py matrix [--event E] [--base SHA]
                                         the job matrix for CI, as `matrix=<json>`
 
-`dj` is $DJ, else target/release/dj. Needs Python 3.11 or later.
+`dj` is $DJ, else target/release/dj. Needs Python 3.11 or later. On Windows, run it in
+MSYS2's MINGW64 shell with that shell's Python (mingw-w64-x86_64-python).
 """
 import argparse
 import json
 import os
 import platform
 import shlex
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -33,7 +36,15 @@ import tomllib
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MANIFEST = os.path.join(ROOT, "connectors", "cores.toml")
 # A system's name in the manifest, the runner CI uses for it, and the name CI shows.
-SYSTEMS = {"linux": ("ubuntu-22.04", "linux-x86_64"), "macos": ("macos-15", "macos-arm64")}
+SYSTEMS = {
+    "linux": ("ubuntu-22.04", "linux-x86_64"),
+    "macos": ("macos-15", "macos-arm64"),
+    "windows": ("windows-2022", "windows-x86_64"),
+}
+# Windows: a core is built with MinGW in MSYS2, so CI runs a job's steps in that shell.
+SHELLS = {"windows": "msys2 {0}"}
+# Not yet seen to pass on the runners: a failure there is reported but doesn't fail the run.
+UNPROVEN = {"windows"}
 # A change to one of these is a change to every core's check.
 SHARED = ("connectors/cores.toml", "connectors/build-core.sh", "scripts/cores.py", ".github/workflows/ci.yml", "include/")
 
@@ -61,7 +72,24 @@ def core(name):
 
 
 def here():
-    return {"Linux": "linux", "Darwin": "macos"}.get(platform.system(), "")
+    return {"Linux": "linux", "Darwin": "macos", "Windows": "windows"}.get(platform.system(), "")
+
+
+def bash():
+    """bash, by its full path: the one first on PATH. (Windows looks in its own folders
+    before PATH for a bare name, and finds WSL's bash there.)"""
+    return shutil.which("bash") or "bash"
+
+
+def script(c):
+    """The connector's build.sh, with `/` on every system: the script finds its folder
+    from its own path."""
+    return f"connectors/{c['name']}/build.sh"
+
+
+def posix(path):
+    """A path as bash takes it on every system."""
+    return path.replace(os.sep, "/")
 
 
 def dj():
@@ -90,19 +118,20 @@ def rom(c):
 
 def run(cmd, cwd=ROOT):
     print("+ " + (cmd if isinstance(cmd, str) else shlex.join(cmd)), flush=True)
-    code = subprocess.run(cmd, cwd=cwd, shell=isinstance(cmd, str)).returncode
+    # A command given as one string is a line of shell: bash's, on every system.
+    code = subprocess.run([bash(), "-c", cmd] if isinstance(cmd, str) else cmd, cwd=cwd).returncode
     if code != 0:
         sys.exit(code)
 
 
 def build(c):
-    run(["bash", os.path.join("connectors", c["name"], "build.sh")])
+    run([bash(), script(c)])
     if not built(c):
         sys.exit(f"connectors/{c['name']}/build.sh didn't make build/cores/{c['library']}")
 
 
 def build_id(c):
-    res = subprocess.run(["bash", os.path.join("connectors", c["name"], "build.sh"), "--id"], cwd=ROOT, capture_output=True, text=True)
+    res = subprocess.run([bash(), script(c), "--id"], cwd=ROOT, capture_output=True, text=True)
     if res.returncode != 0:
         sys.exit(f"connectors/{c['name']}/build.sh --id: {res.stderr.strip()}")
     return res.stdout.strip()
@@ -127,8 +156,12 @@ def check(c):
     run([exe, "-C", example(c), "check", "--from-power-on", "--strict", "--rom", rom(c), "--core", library(c)])
     # The flags the connector set while that played, against the decoder.
     run([exe, "-C", example(c), "connector-check"])
+    if here() == "windows" and c.get("after"):
+        # Thwaite's decomp draws with OpenGL, which dj has no context for on Windows yet.
+        print(f"{c['name']}: the checks after the replay aren't run on Windows yet")
+        return
     for cmd in c.get("after", []):
-        run(cmd.format(dj=shlex.quote(exe), rom=shlex.quote(rom(c)), core=shlex.quote(library(c))))
+        run(cmd.format(dj=shlex.quote(posix(exe)), rom=shlex.quote(posix(rom(c))), core=shlex.quote(posix(library(c)))))
 
 
 def deps(c):
@@ -138,7 +171,12 @@ def deps(c):
         run(["sudo", "apt-get", "install", "-y", "-qq", *c["apt"]])
     if system == "macos" and c.get("brew"):
         run(["brew", "install", "--quiet", *c["brew"]])
-    if c.get("pip"):
+    if system == "windows":
+        # MSYS2's Python takes its packages from pacman, not pip.
+        wanted = c.get("pacman", []) + [f"mingw-w64-x86_64-python-{p}" for p in c.get("pip", [])]
+        if wanted:
+            run(["pacman", "-S", "--noconfirm", "--needed", *wanted])
+    elif c.get("pip"):
         run([sys.executable, "-m", "pip", "install", "--quiet", *c["pip"]])
 
 
@@ -173,7 +211,8 @@ def matrix(event, base):
                 "os": runner,
                 "system": shown,
                 "fresh": everything,
-                "experimental": bool(c.get("experimental", False)),
+                "shell": SHELLS.get(s, "bash"),
+                "experimental": bool(c.get("experimental", False)) or s in UNPROVEN,
             })
     return {"include": jobs}
 
@@ -225,7 +264,7 @@ def main():
         for c in bundled():
             if a.build and not built(c):
                 # The build's own output goes to stderr: stdout is the list.
-                code = subprocess.run(["bash", os.path.join("connectors", c["name"], "build.sh")], cwd=ROOT, stdout=sys.stderr).returncode
+                code = subprocess.run([bash(), script(c)], cwd=ROOT, stdout=sys.stderr).returncode
                 if code != 0:
                     sys.exit(code)
             if built(c):
@@ -234,7 +273,7 @@ def main():
                 print(f"{c['name']}: not built, so not bundled (connectors/{c['name']}/build.sh)", file=sys.stderr)
     elif a.cmd == "sources":
         for c in bundled():
-            run(["bash", os.path.join("connectors", c["name"], "build.sh"), "--source", os.path.abspath(a.dir)])
+            run([bash(), script(c), "--source", posix(os.path.abspath(a.dir))])
     elif a.cmd == "matrix":
         print("matrix=" + json.dumps(matrix(a.event, a.base), separators=(",", ":")))
 

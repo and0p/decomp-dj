@@ -92,16 +92,27 @@ The core option `thwaite_decomp_render` picks how the decomp draws. The project 
 
 - `flat`: the console's picture, 256x240, pixel for pixel.
 - `voxel` (the project's choice): every tile and sprite extruded one voxel deep and drawn in
-  perspective at 1024x960, each voxel with a faint outline (`src/voxel.c`). The colours are
-  still palette indices looked up in the frame's palette, so fades work as on the console.
-  The backdrop colour fills the screen's rectangle; around it is black.
+  perspective at 1024x960, each voxel with a faint outline (`src/voxel.c`).
+  - The camera is at the height of the screen's middle, looking straight ahead, a little
+    closer than where the screen would just fill the width, with a wide field of view.
+  - The ground (the rows the game code marks in `gfx.ground_row`: rows 26-29 in play, the
+    grass in a cutscene) goes 24 voxels back, a floor the town stands on. Its top repeats
+    the tiles' rows going back. Its holes (the status bar's digits) are engraved one voxel
+    deep, in the backdrop's colour.
+  - Light comes from 45 degrees up and 45 to the left. A shadow map gives shadows, such
+    as a silo's on the floor behind it.
+  - The colours are still palette indices looked up in the frame's palette, so fades work
+    as on the console. The backdrop colour fills the rest.
 
 Options for the voxel picture:
 
 | Option | Values | |
 | --- | --- | --- |
-| `thwaite_decomp_voxel_tilt` | `22` (default), `0`-`40`, `-10`-`-30` | Degrees. Positive: the camera below, the ground nearest. Negative: the camera above |
-| `thwaite_decomp_voxel_fov` | `50` (default), `10`-`70` | Vertical field of view. The nearer edge of the screen always just fills the width |
+| `thwaite_decomp_voxel_tilt` | `0` (default), `5`-`20`, `-5`-`-20` | Degrees, about the screen's middle. Positive: the camera below |
+| `thwaite_decomp_voxel_fov` | `70` (default), `10`-`90` | Vertical field of view |
+| `thwaite_decomp_voxel_distance` | `90` (default), `70`-`110` | Percent of the distance where the screen's front just fills the width. Below 100 crops the sides: at 90, the cutscene's dialogue box loses its first and last column |
+| `thwaite_decomp_voxel_ground` | `24` (default), `1`-`32` | How far back the ground goes, in voxels |
+| `thwaite_decomp_voxel_shadows` | `on` (default), `off` | |
 | `thwaite_decomp_voxel_outline` | `20` (default), `off`, `10`-`40` | How much a voxel's edges darken, in percent |
 
 Parity compares RAM, so the style changes only what you see. Two things don't carry over
@@ -112,8 +123,9 @@ from the console to voxels:
 
 `thwaite_pictures` draws flat whatever the project sets, so its pictures can be compared.
 To see voxels, give it `THW_OPTIONS=thwaite_decomp_render=voxel`. With
-`thwaite_decomp_voxel_tilt=0,thwaite_decomp_voxel_fov=10,thwaite_decomp_voxel_outline=off`
-the voxel picture is the flat one at 4x, apart from those two things. That is how
+`thwaite_decomp_voxel_fov=10,thwaite_decomp_voxel_distance=100,thwaite_decomp_voxel_ground=1,`
+`thwaite_decomp_voxel_shadows=off,thwaite_decomp_voxel_outline=off` the voxel picture is
+the flat one at 4x, apart from those two things. That is how
 `voxel.c`'s layering, palettes, flips and splits were checked.
 
 ## How it follows the original

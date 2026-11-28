@@ -257,6 +257,8 @@ static void cut_draw_skyground(struct game *g) {
             }
         }
     }
+    x->ground_row = 16;   /* the grass, rows 16-17 */
+    x->ground_rows = 2;
     /* gfx_put_tile resets the palette: the attributes again */
     for (int nt = 0; nt < 2; nt++) {
         uint8_t a = nt ? 0x55 : 0xFF;

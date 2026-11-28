@@ -23,8 +23,9 @@ folder together: `dj` finds its cores and decoder plugins in the folders beside 
   `decomp-dj.app` and choose Open.
 - **Windows:** SmartScreen may warn about an unrecognised app: More info > Run anyway.
   `dj-gui.exe` opens no console window; what it would print there doesn't show (a debug
-  build from source, `cargo run` without `--release`, keeps its console for that). The
-  Windows ZIP has no cores yet: [build one](#building-a-core).
+  build from source, `cargo run` without `--release`, keeps its console for that). A
+  core that draws with OpenGL (`mupen64plus_next_libretro`) is in the ZIP but can't be
+  used yet ([below](#cores-that-draw-with-opengl)).
 - **Linux:** a core that draws with OpenGL needs `libEGL.so.1`
   ([below](#cores-that-draw-with-opengl)). `linux/install-desktop-entry.sh` gives dj-gui
   its icon in launchers and on Wayland.
@@ -96,7 +97,7 @@ It then loads the core with the ROM, shows the project it would make, and asks `
 
 - **The ROM** is the one thing with no default. A path can be typed, pasted or dropped into the terminal (quotes, `\ ` and `~/` are understood).
 - **The folder** is `.dj` in the current folder unless you name another. dj finds a project in `.dj` from that folder and from any folder below it, as git finds a repository, so the project sits inside the decomp or port it is about. A project in `.dj` is named after the ROM file, one in a folder of its own after the folder.
-- **The core** suggested is the one for the ROM's console (NES, SNES, Game Boy, GBA, N64 and Genesis, told by the ROM's header or extension): `mesen_libretro`, `mesen-s_libretro`, `sameboy_libretro`, `mgba_libretro`, `mupen64plus_next_libretro` or `genesis_plus_gx_libretro`, looked for in `$DJ_CORES`, then `cores/` next to `dj` (where a release has them), then `build/cores/` of a source checkout (where the connectors' `build.sh` put them), then `build/cores/` in the current folder. If it isn't there (every core on Windows, for now), dj says which script builds it and asks for a core's file. For another console, give any libretro core's file, or a name to look for in those folders.
+- **The core** suggested is the one for the ROM's console (NES, SNES, Game Boy, GBA, N64 and Genesis, told by the ROM's header or extension): `mesen_libretro`, `mesen-s_libretro`, `sameboy_libretro`, `mgba_libretro`, `mupen64plus_next_libretro` or `genesis_plus_gx_libretro`, looked for in `$DJ_CORES`, then `cores/` next to `dj` (where a release has them), then `build/cores/` of a source checkout (where the connectors' `build.sh` put them), then `build/cores/` in the current folder. If it isn't there, dj says which script builds it and asks for a core's file. For another console, give any libretro core's file, or a name to look for in those folders.
 - **The first segment** is a root segment of 60 frames from power-on, to record into (`dj new` makes more).
 
 What a flag says isn't asked: `dj init my-game --rom game.nes --name "My Game" --core mesen_libretro --symbols game.dbg --no-segment` asks only for the last yes. **`--yes` (`-y`) asks nothing** and takes the default for everything the flags don't say; so does a `dj init` whose input or output isn't a terminal (a script, CI, an agent). Both need `--rom`:
@@ -159,7 +160,11 @@ connectors/mesen/build.sh --id            # the build id it will report
 | `genesis-plus-gx` | A C compiler |
 | `mupen64plus` | A C and C++ compiler, pkg-config, zlib and libpng (Homebrew's `libpng` on macOS), and nasm on x86_64 |
 
-On Windows, run them from MSYS2's MINGW64 shell. `scripts/cores.py run` builds every core
+On Windows, run them from MSYS2's MINGW64 shell, with its `git`, `make`,
+`mingw-w64-x86_64-gcc` and (for `scripts/cores.py`) `mingw-w64-x86_64-python` packages;
+`connectors/cores.toml` lists what else a core needs there (`pacman`). The core is linked
+with MinGW's own libraries inside it, so it needs no MSYS2 where it runs.
+`scripts/cores.py run` builds every core
 that is missing and checks each against its example
 ([connectors/README.md](../connectors/README.md#checking-them)).
 

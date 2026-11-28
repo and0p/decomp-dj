@@ -1,0 +1,5 @@
+# A connector's patch is applied to a core's source as it is: some of that source has
+# Windows line endings, and Git on Windows must not change either kind.
+*.patch -text
+# Scripts bash runs, on Windows too (Git Bash, MSYS2).
+*.sh text eol=lf

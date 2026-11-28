@@ -12,14 +12,15 @@
 #   push      the systems checked on every push and pull request (default: linux). Every
 #             system in `systems` is checked when the connector or its example changes, on
 #             the weekly run, and on a run started by hand
-#   systems   the systems the core is built for in CI (default: linux and macos)
-#   apt, brew, pip
+#   systems   the systems the core is built for in CI (default: linux, macos and windows)
+#   apt, brew, pacman, pip
 #             packages the build or the ROM needs beyond a C toolchain, git, make, cmake and
-#             Python
+#             Python. pacman is MSYS2's, on Windows, where a `pip` package is installed as
+#             MSYS2's own (mingw-w64-x86_64-python-<name>)
 #   bundle    false: the core isn't put in a release's ZIP (default: true)
 #   experimental
 #             true: a failure is reported but doesn't fail the run (not yet seen to pass on
-#             the runners)
+#             the runners). Every core is treated so on Windows for now (scripts/cores.py)
 
 [[core]]
 name = "mesen"
@@ -46,6 +47,7 @@ build_rom = "bash build-rom.sh"
 # The ROM is built with clang for ARM, llvm-objcopy and an ELF linker.
 apt = ["clang", "lld", "llvm"]
 brew = ["llvm"]
+pacman = ["mingw-w64-x86_64-clang", "mingw-w64-x86_64-lld", "mingw-w64-x86_64-llvm"]
 experimental = true
 
 [[core]]
@@ -62,6 +64,8 @@ library = "sameboy_libretro"
 example = "gb-test"
 rom = "build/gb-test.gbc"
 build_rom = "python3 build-rom.py"
+# The core's makefile turns the boot ROMs into C with hexdump.
+pacman = ["util-linux"]
 experimental = true
 
 [[core]]
@@ -83,5 +87,6 @@ library = "mupen64plus_next_libretro"
 # nasm: the x86_64 recompiler has an assembly file.
 apt = ["pkg-config", "nasm", "zlib1g-dev", "libpng-dev", "libgl1-mesa-dev"]
 brew = ["pkg-config", "libpng"]
+pacman = ["mingw-w64-x86_64-nasm"]
 push = []
 experimental = true

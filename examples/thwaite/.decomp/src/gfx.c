@@ -10,6 +10,7 @@ void gfx_clear(struct gfx *g) {
 }
 
 void gfx_fill_nt(struct gfx *g, int nt, uint8_t tile, uint8_t palette) {
+    g->ground_row = g->ground_rows = 0;
     for (int y = 0; y < GFX_MAP_H; y++)
         for (int x = 0; x < 32; x++) g->map[y][nt * 32 + x] = (struct gfx_cell){tile, 0, (uint8_t)(palette & 3)};
 }

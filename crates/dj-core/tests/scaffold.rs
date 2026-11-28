@@ -123,8 +123,14 @@ fn names_and_what_is_refused() {
     // A folder and no name: the folder's name, or the ROM's when the folder has none.
     let plan = propose(&InitRequest { dir: Some(tmp.join("port")), ..req.clone() }).unwrap();
     assert_eq!(plan.config.name, "port");
+    // (`nowhere/..` has no name, and Unix can't resolve it, as `nowhere` isn't there. Windows
+    // resolves `..` without looking, so there it is the folder above, which has a name.)
     let plan = propose(&InitRequest { dir: Some(tmp.join("nowhere/..")), ..req.clone() }).unwrap();
-    assert_eq!(plan.config.name, "My Game");
+    if cfg!(unix) {
+        assert_eq!(plan.config.name, "My Game");
+    } else {
+        assert_eq!(plan.config.name, tmp.file_name().unwrap().to_string_lossy());
+    }
     // `.` in a folder that's there is that folder.
     let plan = propose(&InitRequest { dir: Some(tmp.join(".")), ..req.clone() }).unwrap();
     assert_eq!(plan.config.name, tmp.file_name().unwrap().to_string_lossy());

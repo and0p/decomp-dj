@@ -1,16 +1,16 @@
 //! Offscreen OpenGL for libretro cores that render on the GPU (`RETRO_ENVIRONMENT_SET_HW_RENDER`).
 //!
-//! Each core that asks for OpenGL gets a private context with no window (CGL on macOS, EGL
-//! elsewhere) and a framebuffer object to draw into. Frames are read back into memory only
+//! Each core that asks for OpenGL gets a private context with no window of its own (CGL on
+//! macOS, WGL on Windows, EGL elsewhere) and a framebuffer object to draw into. Frames are read back into memory only
 //! when they are captured, so everything after `video_cb` sees the same RGB frames as a
 //! software core.
 //!
 //! The context is current only while the core runs (`enter` .. `leave`). Leaving puts back
 //! the context that was current before, when that was another core's: a comparison core may
 //! be entered while the baseline is inside its frame, and the baseline goes on drawing
-//! afterwards. On macOS a GUI's context is put back too; elsewhere leaving makes no context
-//! current when none of ours was, and eframe, finding its own not current, makes it current
-//! again before it paints.
+//! afterwards. On macOS and Windows a GUI's context is put back too; elsewhere leaving makes
+//! no context current when none of ours was, and eframe, finding its own not current, makes
+//! it current again before it paints.
 
 use anyhow::{anyhow, bail, Result};
 use std::ffi::c_void;
@@ -215,7 +215,7 @@ impl GlContext {
     }
 
     /// Puts back the context that was current before `enter`, if it was another core's (or,
-    /// on macOS, a GUI's); else makes no context current.
+    /// on macOS and Windows, a GUI's); else makes no context current.
     pub fn leave(&self) {
         self.plat.release();
     }
@@ -294,10 +294,13 @@ pub fn unsupported(req: &Request) -> Option<String> {
     if cfg!(target_os = "macos") && req.core_profile && (req.major, req.minor) > (4, 1) {
         return Some(format!("{} (macOS has OpenGL up to 4.1)", req.describe()));
     }
-    if cfg!(windows) {
-        return Some("OpenGL for cores isn't supported on Windows yet".into());
-    }
     if let Err(e) = Platform::library() {
+        return Some(format!("{e:#}"));
+    }
+    // Windows always has an opengl32.dll, which without a GPU's driver is OpenGL 1.1 in
+    // software: only making the context tells.
+    #[cfg(windows)]
+    if let Err(e) = Platform::probe(req) {
         return Some(format!("{e:#}"));
     }
     None
@@ -451,9 +454,326 @@ mod platform {
     }
 }
 
+// ---- Windows: WGL --------------------------------------------------------------
+
+#[cfg(windows)]
+mod platform {
+    use super::Request;
+    use anyhow::{anyhow, bail, Result};
+    use std::ffi::{c_char, c_void, CString};
+    use std::sync::OnceLock;
+
+    type Ptr = *mut c_void;
+    const CS_OWNDC: u32 = 0x0020;
+    const WS_POPUP: u32 = 0x8000_0000;
+    const PFD_DRAW_TO_WINDOW: u32 = 0x04;
+    const PFD_SUPPORT_OPENGL: u32 = 0x20;
+    const CONTEXT_MAJOR_VERSION: i32 = 0x2091;
+    const CONTEXT_MINOR_VERSION: i32 = 0x2092;
+    const CONTEXT_FLAGS: i32 = 0x2094;
+    const CONTEXT_DEBUG_BIT: i32 = 0x1;
+    const CONTEXT_PROFILE_MASK: i32 = 0x9126;
+    const CONTEXT_CORE_PROFILE_BIT: i32 = 0x1;
+    const CONTEXT_COMPATIBILITY_PROFILE_BIT: i32 = 0x2;
+
+    /// PIXELFORMATDESCRIPTOR, with the fields this code leaves at zero as padding.
+    #[repr(C)]
+    struct PixelFormat {
+        size: u16,
+        version: u16,
+        flags: u32,
+        pixel_type: u8,
+        color_bits: u8,
+        _shifts_alpha_accum: [u8; 13],
+        depth_bits: u8,
+        stencil_bits: u8,
+        _aux_layer_reserved: [u8; 3],
+        _masks: [u32; 3],
+    }
+
+    type WndProc = unsafe extern "system" fn(Ptr, u32, usize, isize) -> isize;
+
+    /// WNDCLASSW.
+    #[repr(C)]
+    struct WndClass {
+        style: u32,
+        wnd_proc: WndProc,
+        cls_extra: i32,
+        wnd_extra: i32,
+        instance: Ptr,
+        icon: Ptr,
+        cursor: Ptr,
+        background: Ptr,
+        menu_name: *const u16,
+        class_name: *const u16,
+    }
+
+    /// Room for a MSG (48 bytes), which is only passed on.
+    #[repr(C, align(8))]
+    struct Msg([u8; 64]);
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetModuleHandleW(name: *const u16) -> Ptr;
+        fn GetLastError() -> u32;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn RegisterClassW(class: *const WndClass) -> u16;
+        fn CreateWindowExW(ex_style: u32, class: *const u16, title: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: Ptr, menu: Ptr, instance: Ptr, param: Ptr) -> Ptr;
+        fn DefWindowProcW(hwnd: Ptr, msg: u32, wparam: usize, lparam: isize) -> isize;
+        fn GetDC(hwnd: Ptr) -> Ptr;
+        fn GetMessageW(msg: *mut Msg, hwnd: Ptr, min: u32, max: u32) -> i32;
+        fn DispatchMessageW(msg: *const Msg) -> isize;
+    }
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn ChoosePixelFormat(dc: Ptr, format: *const PixelFormat) -> i32;
+        fn SetPixelFormat(dc: Ptr, index: i32, format: *const PixelFormat) -> i32;
+    }
+
+    type CreateContextAttribs = unsafe extern "system" fn(Ptr, Ptr, *const i32) -> Ptr;
+
+    struct Wgl {
+        /// opengl32.dll: the GPU driver's OpenGL, or one beside the program (Mesa's).
+        lib: libloading::Library,
+        create_context: unsafe extern "system" fn(Ptr) -> Ptr,
+        delete_context: unsafe extern "system" fn(Ptr) -> i32,
+        make_current: unsafe extern "system" fn(Ptr, Ptr) -> i32,
+        get_current_context: unsafe extern "system" fn() -> Ptr,
+        get_current_dc: unsafe extern "system" fn() -> Ptr,
+        get_proc: unsafe extern "system" fn(*const c_char) -> *const c_void,
+    }
+    unsafe impl Send for Wgl {}
+    unsafe impl Sync for Wgl {}
+
+    fn wgl() -> Result<&'static Wgl> {
+        static WGL: OnceLock<std::result::Result<Wgl, String>> = OnceLock::new();
+        WGL.get_or_init(|| unsafe {
+            let lib = libloading::Library::new("opengl32.dll").map_err(|e| format!("loading opengl32.dll: {e}"))?;
+            macro_rules! s {
+                ($n:literal) => {
+                    *lib.get(concat!($n, "\0").as_bytes()).map_err(|e| format!("opengl32.dll has no {}: {e}", $n))?
+                };
+            }
+            Ok(Wgl {
+                create_context: s!("wglCreateContext"),
+                delete_context: s!("wglDeleteContext"),
+                make_current: s!("wglMakeCurrent"),
+                get_current_context: s!("wglGetCurrentContext"),
+                get_current_dc: s!("wglGetCurrentDC"),
+                get_proc: s!("wglGetProcAddress"),
+                lib,
+            })
+        })
+        .as_ref()
+        .map_err(|e| anyhow!("{e}"))
+    }
+
+    /// The device context every core's OpenGL context is made on and made current with. WGL
+    /// has no context without a window, so this is a window's that is never shown; cores draw
+    /// into their framebuffer objects, never into it. A thread of its own owns the window,
+    /// because Windows destroys a window when the thread that made it ends, and answers its
+    /// messages, so a program that sends one to every window isn't kept waiting.
+    fn device() -> Result<Ptr> {
+        static DC: OnceLock<std::result::Result<usize, String>> = OnceLock::new();
+        DC.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::Builder::new()
+                .name("dj-gl-window".into())
+                .spawn(move || unsafe {
+                    let made = (|| -> std::result::Result<usize, String> {
+                        let name: Vec<u16> = "decomp-dj OpenGL\0".encode_utf16().collect();
+                        let instance = GetModuleHandleW(std::ptr::null());
+                        let class = WndClass {
+                            style: CS_OWNDC,
+                            wnd_proc: DefWindowProcW,
+                            cls_extra: 0,
+                            wnd_extra: 0,
+                            instance,
+                            icon: std::ptr::null_mut(),
+                            cursor: std::ptr::null_mut(),
+                            background: std::ptr::null_mut(),
+                            menu_name: std::ptr::null(),
+                            class_name: name.as_ptr(),
+                        };
+                        if RegisterClassW(&class) == 0 {
+                            return Err(format!("RegisterClassW failed (error {})", GetLastError()));
+                        }
+                        let hwnd = CreateWindowExW(0, name.as_ptr(), name.as_ptr(), WS_POPUP, 0, 0, 1, 1, std::ptr::null_mut(), std::ptr::null_mut(), instance, std::ptr::null_mut());
+                        if hwnd.is_null() {
+                            return Err(format!("CreateWindowExW failed (error {})", GetLastError()));
+                        }
+                        let dc = GetDC(hwnd);
+                        if dc.is_null() {
+                            return Err("GetDC failed".into());
+                        }
+                        let format = PixelFormat {
+                            size: std::mem::size_of::<PixelFormat>() as u16,
+                            version: 1,
+                            flags: PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL,
+                            pixel_type: 0, // PFD_TYPE_RGBA
+                            color_bits: 32,
+                            _shifts_alpha_accum: [0; 13],
+                            depth_bits: 24,
+                            stencil_bits: 8,
+                            _aux_layer_reserved: [0; 3],
+                            _masks: [0; 3],
+                        };
+                        let index = ChoosePixelFormat(dc, &format);
+                        if index == 0 || SetPixelFormat(dc, index, &format) == 0 {
+                            return Err(format!("no pixel format for OpenGL (error {})", GetLastError()));
+                        }
+                        Ok(dc as usize)
+                    })();
+                    let ok = made.is_ok();
+                    let _ = tx.send(made);
+                    if ok {
+                        let mut msg = Msg([0; 64]);
+                        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                            DispatchMessageW(&msg);
+                        }
+                    }
+                })
+                .map_err(|e| format!("starting the OpenGL window's thread: {e}"))?;
+            rx.recv().unwrap_or_else(|_| Err("the OpenGL window's thread ended".into())).map_err(|e| format!("making a hidden window for OpenGL: {e}"))
+        })
+        .clone()
+        .map(|dc| dc as Ptr)
+        .map_err(|e| anyhow!("{e}"))
+    }
+
+    pub struct Platform {
+        dc: Ptr,
+        ctx: Ptr,
+        /// The device context and context that were current before ours (another core's, or
+        /// a GUI's), put back on release.
+        prev: std::cell::Cell<(Ptr, Ptr)>,
+    }
+
+    impl Platform {
+        pub fn library() -> Result<()> {
+            wgl().map(|_| ())
+        }
+
+        /// Whether a context for `req` can be made here, with the framebuffer objects cores
+        /// draw into.
+        pub fn probe(req: &Request) -> Result<()> {
+            let mut p = Platform::new(req)?;
+            let made = p.make_current();
+            let has_framebuffers = made.is_ok() && ["glGenFramebuffers", "glGenFramebuffersEXT"].iter().any(|n| !p.proc(n).is_null());
+            if made.is_ok() {
+                p.release();
+            }
+            p.destroy();
+            made?;
+            if !has_framebuffers {
+                bail!("the OpenGL here has no framebuffer objects (Windows' own software OpenGL 1.1, used when no GPU driver is installed)");
+            }
+            Ok(())
+        }
+
+        pub fn new(req: &Request) -> Result<Platform> {
+            let w = wgl()?;
+            let dc = device()?;
+            unsafe {
+                // A context of the kind asked for is made by wglCreateContextAttribsARB, which
+                // can only be looked up while some context is current: an old-style one first.
+                let before = ((w.get_current_dc)(), (w.get_current_context)());
+                let first = (w.create_context)(dc);
+                if first.is_null() {
+                    bail!("wglCreateContext failed (error {})", GetLastError());
+                }
+                if (w.make_current)(dc, first) == 0 {
+                    let err = GetLastError();
+                    (w.delete_context)(first);
+                    bail!("wglMakeCurrent failed (error {err})");
+                }
+                let create = (w.get_proc)(c"wglCreateContextAttribsARB".as_ptr());
+                let create: Option<CreateContextAttribs> = (create as usize > 3 && create as isize != -1).then(|| std::mem::transmute(create));
+                let mut attrs = vec![];
+                if req.core_profile {
+                    attrs.extend([CONTEXT_MAJOR_VERSION, req.major as i32, CONTEXT_MINOR_VERSION, req.minor as i32, CONTEXT_PROFILE_MASK, CONTEXT_CORE_PROFILE_BIT]);
+                } else {
+                    attrs.extend([CONTEXT_PROFILE_MASK, CONTEXT_COMPATIBILITY_PROFILE_BIT]);
+                }
+                if req.debug {
+                    attrs.extend([CONTEXT_FLAGS, CONTEXT_DEBUG_BIT]);
+                }
+                attrs.push(0);
+                let ctx = create.map_or(std::ptr::null_mut(), |f| f(dc, std::ptr::null_mut(), attrs.as_ptr()));
+                let err = GetLastError();
+                (w.make_current)(before.0, before.1);
+                let ctx = if !ctx.is_null() {
+                    (w.delete_context)(first);
+                    ctx
+                } else if !req.core_profile {
+                    // The old-style context is a compatibility one, of the newest version
+                    // the driver has.
+                    first
+                } else {
+                    (w.delete_context)(first);
+                    if create.is_none() {
+                        bail!("the OpenGL here can't make a {} context (no wglCreateContextAttribsARB: Windows' own software OpenGL 1.1, used when no GPU driver is installed)", req.describe());
+                    }
+                    bail!("Windows couldn't make a {} context (error 0x{err:x})", req.describe());
+                };
+                Ok(Platform { dc, ctx, prev: std::cell::Cell::new((std::ptr::null_mut(), std::ptr::null_mut())) })
+            }
+        }
+
+        pub fn make_current(&self) -> Result<()> {
+            let w = wgl()?;
+            unsafe {
+                let cur = (w.get_current_context)();
+                if cur != self.ctx {
+                    self.prev.set(((w.get_current_dc)(), cur));
+                }
+                if (w.make_current)(self.dc, self.ctx) == 0 {
+                    bail!("wglMakeCurrent failed (error {})", GetLastError());
+                }
+            }
+            Ok(())
+        }
+
+        pub fn release(&self) {
+            if let Ok(w) = wgl() {
+                let (dc, ctx) = self.prev.replace((std::ptr::null_mut(), std::ptr::null_mut()));
+                unsafe { (w.make_current)(dc, ctx) };
+            }
+        }
+
+        pub fn is_current(&self) -> bool {
+            wgl().is_ok_and(|w| unsafe { (w.get_current_context)() } == self.ctx)
+        }
+
+        pub fn proc(&self, name: &str) -> *const c_void {
+            let (Ok(w), Ok(n)) = (wgl(), CString::new(name)) else { return std::ptr::null() };
+            unsafe {
+                // Some drivers answer 1, 2, 3 or -1 for a function they don't have.
+                let p = (w.get_proc)(n.as_ptr());
+                if p as usize > 3 && p as isize != -1 {
+                    return p;
+                }
+                // The OpenGL 1.1 functions are opengl32.dll's own.
+                w.lib.get::<*const c_void>(n.as_bytes_with_nul()).map(|s| *s).unwrap_or(std::ptr::null())
+            }
+        }
+
+        pub fn destroy(&mut self) {
+            if let Ok(w) = wgl() {
+                if !self.ctx.is_null() {
+                    unsafe { (w.delete_context)(self.ctx) };
+                    self.ctx = std::ptr::null_mut();
+                }
+            }
+        }
+    }
+}
+
 // ---- Linux and other Unixes: EGL -----------------------------------------------
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 mod platform {
     use super::Request;
     use anyhow::{anyhow, bail, Result};

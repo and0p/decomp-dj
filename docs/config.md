@@ -345,7 +345,7 @@ without it and 35.4 MB with it. The 2 KB make little difference to that.
 
 ## .local/local.toml
 
-Never committed. When the project has no `.gitignore`, the tools create one that lists `.local/`.
+Never committed: making a project (`dj init`, or dj-gui's New project with **Add a .gitignore** ticked) puts `.local/` in the project's `.gitignore`. dj doesn't write a `.gitignore` at any other time, so a project made without one needs `.local/` ignored by hand.
 
 ```toml
 database = true

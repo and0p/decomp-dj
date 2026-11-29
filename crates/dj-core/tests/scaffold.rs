@@ -274,7 +274,38 @@ fn the_first_segment_and_gitignore() {
     let dir2 = tmp.join("other");
     std::fs::create_dir_all(&dir2).unwrap();
     std::fs::write(dir2.join(".gitignore"), ".local/\n").unwrap();
-    let made = propose(&InitRequest { dir: Some(dir2.clone()), rom: tmp.join("My Game.bin"), core: Some(lib), ..Default::default() }).unwrap().write().unwrap();
+    let made = propose(&InitRequest { dir: Some(dir2.clone()), rom: tmp.join("My Game.bin"), core: Some(lib.clone()), ..Default::default() }).unwrap().write().unwrap();
     assert!(made.ignored.is_empty() && made.segment.is_none());
     assert_eq!(std::fs::read_to_string(dir2.join(".gitignore")).unwrap(), ".local/\n");
+
+    // The ROM copied into the folder under another name: the project uses the copy, and
+    // the copy is what .gitignore names.
+    let dir3 = tmp.join("copied");
+    let mut plan = propose(&InitRequest { dir: Some(dir3.clone()), rom: tmp.join("My Game.bin"), core: Some(lib.clone()), ..Default::default() }).unwrap();
+    for (name, why) in [("", "needs a file name"), ("roms/a.rom", "file name alone"), ("..", "file name alone"), ("Config.toml", "project's own names")] {
+        plan.copy_rom = Some(name.into());
+        let e = format!("{:#}", plan.write().unwrap_err());
+        assert!(e.contains(why), "{name}: {e}");
+    }
+    // A refused name made nothing.
+    assert!(!dir3.exists());
+    plan.copy_rom = Some("baseline.rom".into());
+    let made = plan.write().unwrap();
+    assert_eq!(made.ignored, [".local/", "/baseline.rom"]);
+    assert_eq!(std::fs::read(dir3.join("baseline.rom")).unwrap(), std::fs::read(tmp.join("My Game.bin")).unwrap());
+    assert_eq!(Project::open(&dir3).unwrap().load_local().unwrap().rom.unwrap(), std::fs::canonicalize(dir3.join("baseline.rom")).unwrap());
+
+    // A file of that name that is already there is kept, and nothing is made.
+    let dir4 = tmp.join("taken");
+    std::fs::create_dir_all(&dir4).unwrap();
+    std::fs::write(dir4.join("baseline.rom"), b"other").unwrap();
+    plan.dir = dir4.clone();
+    assert!(format!("{:#}", plan.write().unwrap_err()).contains("already there"));
+    assert_eq!(entries(&dir4), ["baseline.rom"]);
+
+    // Without a .gitignore: none is written.
+    std::fs::remove_file(dir4.join("baseline.rom")).unwrap();
+    plan.gitignore = false;
+    let made = plan.write().unwrap();
+    assert!(made.ignored.is_empty() && !dir4.join(".gitignore").exists() && dir4.join("baseline.rom").is_file());
 }

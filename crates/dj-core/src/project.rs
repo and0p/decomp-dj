@@ -637,10 +637,6 @@ impl Project {
             };
         }
         std::fs::write(&p, toml::to_string_pretty(&t)?)?;
-        let gi = self.root.join(".gitignore");
-        if !gi.exists() {
-            std::fs::write(gi, ".local/\n")?;
-        }
         Ok(())
     }
 

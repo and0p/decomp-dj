@@ -78,6 +78,11 @@ pub struct InitPlan {
     pub segment: Option<FirstSegment>,
     /// The symbol map to copy, which `config.symbols` already names.
     pub symbols: Option<PathBuf>,
+    /// A file name to copy the ROM to in the project's folder (`rom_copy_path`); the
+    /// project then uses the copy. None: the ROM is used where it is.
+    pub copy_rom: Option<String>,
+    /// Whether `write` adds to the project's `.gitignore`.
+    pub gitignore: bool,
     pub config: Config,
     /// Whether the core has a coverage connector. Without one, segments play but record
     /// no coverage.
@@ -275,7 +280,7 @@ pub fn propose_with(req: &InitRequest, profiles: ProfileLookup) -> Result<InitPl
         cache,
         compare: vec![],
     };
-    Ok(InitPlan { dir, rom: req.rom.clone(), core: core_path, core_chosen_for, segment: req.segment.clone(), symbols: req.symbols.clone(), config, connector: p.connector, regions: p.regions, console: profile.map(|c| c.console), notes, controllers })
+    Ok(InitPlan { dir, rom: req.rom.clone(), core: core_path, core_chosen_for, segment: req.segment.clone(), symbols: req.symbols.clone(), copy_rom: None, gitignore: true, config, connector: p.connector, regions: p.regions, console: profile.map(|c| c.console), notes, controllers })
 }
 
 /// The core dj would make a ROM's project with, and whether it is on this machine.
@@ -352,6 +357,35 @@ fn find_core(req: &InitRequest) -> Result<(PathBuf, Option<&'static str>)> {
             choice.build
         ),
     }
+}
+
+/// What a project's folder holds itself: a ROM's copy can't take one of these names.
+const PROJECT_ENTRIES: [&str; 7] = ["config.toml", "annotations.toml", ".gitignore", ".local", "segments", "blobs", "symbols"];
+
+/// Where a copy of `rom` named `name` goes in the project's folder `dir`, or why it can't:
+/// `name` must be a file's name alone, not one of the project's own, and not a file that is
+/// already there (unless it is the ROM itself, which then needs no copy).
+pub fn rom_copy_path(dir: &Path, name: &str, rom: &Path) -> Result<PathBuf> {
+    let name = name.trim();
+    if name.is_empty() {
+        bail!("the ROM's copy needs a file name");
+    }
+    let mut parts = Path::new(name).components();
+    if !matches!((parts.next(), parts.next()), (Some(std::path::Component::Normal(_)), None)) || name.contains(['/', '\\']) {
+        bail!("`{name}` isn't a file name alone: the ROM's copy goes straight into the project's folder");
+    }
+    if PROJECT_ENTRIES.iter().any(|e| e.eq_ignore_ascii_case(name)) {
+        bail!("`{name}` is one of the project's own names: choose another for the ROM's copy");
+    }
+    let dest = dir.join(name);
+    if dest.exists() && !same_file(&dest, rom) {
+        bail!("{} is already there: choose another name for the ROM's copy", dest.display());
+    }
+    Ok(dest)
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
 /// A path as a `.gitignore` line that matches only it, from the folder the file is in.
@@ -453,15 +487,18 @@ fn probe(core_path: &Path, rom: &Path, work: &Path, options: &BTreeMap<String, S
 }
 
 impl InitPlan {
-    /// Makes the project: its folders, `config.toml`, the symbol map's copy,
-    /// `.local/local.toml` with where the ROM and the core are on this machine, a
-    /// `.gitignore` that leaves out `.local/` and the ROM if it is in the project's folder
-    /// (lines are added to one that is there, never taken away), and the first segment.
+    /// Makes the project: its folders, `config.toml`, the symbol map's copy, the ROM's copy
+    /// if one is asked for, `.local/local.toml` with where the ROM and the core are on this
+    /// machine, the first segment and, unless `gitignore` is off, a `.gitignore` that leaves
+    /// out `.local/` and the ROM if it is in the project's folder (lines are added to one
+    /// that is there, never taken away).
     pub fn write(&self) -> Result<Written> {
         let dir = &self.dir;
         if has_project(dir) {
             bail!("{} already has a project", dir.display());
         }
+        // Before anything is made: a name the copy can't have makes nothing.
+        let copy = self.copy_rom.as_deref().map(|name| rom_copy_path(dir, name, &self.rom)).transpose()?;
         std::fs::create_dir_all(dir.join("segments"))?;
         std::fs::create_dir_all(dir.join("blobs"))?;
         if let Some(s) = &self.symbols {
@@ -472,12 +509,24 @@ impl InitPlan {
         let path = dir.join("config.toml");
         std::fs::write(&path, toml::to_string_pretty(&self.config)?)?;
         let mut col = Project::open(dir)?;
-        let rom = std::fs::canonicalize(&self.rom)?;
-        let mut ignore = vec![".local/".to_string()];
-        if let Ok(rel) = rom.strip_prefix(std::fs::canonicalize(dir)?) {
-            ignore.push(gitignore_line(rel));
-        }
-        let ignored = add_to_gitignore(dir, &ignore)?;
+        let rom = match &copy {
+            Some(dest) => {
+                if !same_file(dest, &self.rom) {
+                    std::fs::copy(&self.rom, dest).with_context(|| format!("copying {} to {}", self.rom.display(), dest.display()))?;
+                }
+                std::fs::canonicalize(dest)?
+            }
+            None => std::fs::canonicalize(&self.rom)?,
+        };
+        let ignored = if self.gitignore {
+            let mut ignore = vec![".local/".to_string()];
+            if let Ok(rel) = rom.strip_prefix(std::fs::canonicalize(dir)?) {
+                ignore.push(gitignore_line(rel));
+            }
+            add_to_gitignore(dir, &ignore)?
+        } else {
+            vec![]
+        };
         col.save_local(&LocalConfig { rom: Some(rom), core: Some(std::fs::canonicalize(&self.core)?), ..Default::default() })?;
         let segment = match &self.segment {
             Some(first) => {

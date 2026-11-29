@@ -24,8 +24,8 @@ folder together: `dj` finds its cores and decoder plugins in the folders beside 
 - **Windows:** SmartScreen may warn about an unrecognised app: More info > Run anyway.
   `dj-gui.exe` opens no console window; what it would print there doesn't show (a debug
   build from source, `cargo run` without `--release`, keeps its console for that). A
-  core that draws with OpenGL (`mupen64plus_next_libretro`) is in the ZIP but can't be
-  used yet ([below](#cores-that-draw-with-opengl)).
+  core that draws with OpenGL (`mupen64plus_next_libretro`) needs a graphics driver's
+  OpenGL ([below](#cores-that-draw-with-opengl)); this hasn't been tried on Windows yet.
 - **Linux:** a core that draws with OpenGL needs `libEGL.so.1`
   ([below](#cores-that-draw-with-opengl)). `linux/install-desktop-entry.sh` gives dj-gui
   its icon in launchers and on Wayland.
@@ -188,7 +188,7 @@ from memory regions, never from the picture, so GPUs and drivers don't change th
 | --- | --- | --- |
 | macOS | CGL (OpenGL.framework) | Core profiles up to OpenGL 4.1; the compatibility profile is OpenGL 2.1. Without a GPU (a virtual machine) Apple's software renderer is used; `DJ_GL_SOFTWARE=1` asks for it anyway |
 | Linux | EGL, without a window (Mesa's surfaceless platform or a GPU device) | Needs `libEGL.so.1`; a machine with no GPU can use Mesa's software renderer |
-| Windows | none yet | |
+| Windows | WGL (`opengl32.dll`), on a window that is never shown | Not tried yet. Needs a graphics driver with OpenGL: without one (a virtual machine, a remote session on some machines) Windows has only its own OpenGL 1.1, which no such core can use, unless Mesa's `opengl32.dll` is put beside `dj.exe` |
 
 A core that asks for something unavailable (Vulkan, OpenGL ES, Direct3D, or a version too
 new) is told no, so it can fall back to software rendering; if it can't, loading fails and

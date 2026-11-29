@@ -26,6 +26,10 @@ pub(crate) struct NewProject {
     core_other: String,
     symbols: String,
     segment: bool,
+    /// Copy the ROM into the project's folder, as `rom_name`.
+    copy_rom: bool,
+    rom_name: String,
+    gitignore: bool,
     /// What dj makes of the ROM in `rom`, and the ROM it was worked out for.
     suggestion: Option<(PathBuf, CoreSuggestion)>,
     /// The project the core's load came to, or why it didn't load.
@@ -52,6 +56,9 @@ impl NewProject {
             cores,
             core_other: String::new(),
             symbols: String::new(),
+            copy_rom: false,
+            rom_name: t::NEW_COPY_ROM_NAME.into(),
+            gitignore: true,
             segment: true,
             suggestion: None,
             checked: None,
@@ -141,6 +148,8 @@ impl NewProject {
         plan.dir = dir.clone();
         plan.config.name = self.name.trim().to_string();
         plan.segment = self.segment.then(|| FirstSegment { title: t::NEW_FIRST_SEGMENT_TITLE.into(), frames: 60 });
+        plan.copy_rom = self.copy_rom.then(|| self.rom_name.trim().to_string());
+        plan.gitignore = self.gitignore;
         let made = plan.write()?;
         Ok((dir, made.config))
     }
@@ -157,6 +166,14 @@ impl NewProject {
         }
         if self.name.trim().is_empty() {
             return Some(t::NEW_NAME_THE_PROJECT.into());
+        }
+        if self.copy_rom {
+            if let Err(e) = scaffold::rom_copy_path(&dir, &self.rom_name, &rom) {
+                let e = format!("{e:#}");
+                // A sentence, as the other reasons are.
+                let mut c = e.chars();
+                return Some(c.next().map(|f| f.to_uppercase().chain(c).collect::<String>() + ".").unwrap_or_default());
+            }
         }
         let Some(core) = self.core_path() else { return Some(t::NEW_CHOOSE_A_CORE.into()) };
         if !core.is_file() {
@@ -305,18 +322,36 @@ impl App {
                 ui.end_row();
 
                 ui.label(t::NEW_SYMBOL_MAP).on_hover_text(t::NEW_SYMBOL_MAP_TIP);
-                ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut d.symbols).hint_text(t::NEW_SYMBOL_MAP_HINT).desired_width(field)).on_hover_text(t::NEW_SYMBOL_MAP_TIP);
-                    if ui.button(t::NEW_BROWSE).clicked() {
-                        if let Some(f) = rfd::FileDialog::new().set_title(t::NEW_SYMBOL_MAP).pick_file() {
-                            d.symbols = f.display().to_string();
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut d.symbols).hint_text(t::NEW_SYMBOL_MAP_HINT).desired_width(field)).on_hover_text(t::NEW_SYMBOL_MAP_TIP);
+                        if ui.button(t::NEW_BROWSE).clicked() {
+                            if let Some(f) = rfd::FileDialog::new().set_title(t::NEW_SYMBOL_MAP).pick_file() {
+                                d.symbols = f.display().to_string();
+                            }
                         }
-                    }
+                    });
+                    // What a map is for and which files are read, a line each.
+                    ui.label(RichText::new(t::NEW_SYMBOL_MAP_WHY).weak().small());
+                    ui.label(RichText::new(t::NEW_SYMBOL_MAP_FORMATS).weak().small());
                 });
                 ui.end_row();
 
                 ui.label("");
                 ui.checkbox(&mut d.segment, t::NEW_FIRST_SEGMENT).on_hover_text(t::NEW_FIRST_SEGMENT_TIP);
+                ui.end_row();
+
+                ui.label("");
+                ui.horizontal(|ui| {
+                    if ui.checkbox(&mut d.copy_rom, t::NEW_COPY_ROM).on_hover_text(t::NEW_COPY_ROM_TIP).changed() {
+                        d.failed = None;
+                    }
+                    ui.add_enabled(d.copy_rom, egui::TextEdit::singleline(&mut d.rom_name).desired_width(130.0)).on_hover_text(t::NEW_COPY_ROM_NAME_TIP).on_disabled_hover_text(t::NEW_COPY_ROM_NAME_TIP);
+                });
+                ui.end_row();
+
+                ui.label("");
+                ui.checkbox(&mut d.gitignore, t::NEW_GITIGNORE).on_hover_text(t::NEW_GITIGNORE_TIP);
                 ui.end_row();
             });
 

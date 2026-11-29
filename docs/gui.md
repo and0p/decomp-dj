@@ -228,6 +228,8 @@ decomp's CI can run it after each build ([ci.md](ci.md)).
 | Core | The cores in the folders dj looks in (`$DJ_CORES`, `cores/` next to the program, `build/cores/`), the one for the ROM's console marked as suggested, and **Other core file…** | The suggested core |
 | Symbol map | Optional, copied into `symbols/` | none |
 | Make a first segment | A root segment of 60 frames from power-on, to record into | on |
+| Copy the ROM into the project's folder, as | Copies the ROM into the folder under the name beside it, and the project uses the copy. The name must be a file name alone, and a file already there is never overwritten. Some cores tell the console from the name's ending, so keep the ROM's own if the core needs it | off, `baseline.rom` |
+| Add a .gitignore | Puts `.local/`, and the ROM when it is in the project's folder, in the folder's `.gitignore`. Lines are added to one that is there, never taken away. Off: dj writes no `.gitignore` | on |
 
 Once the ROM and the core are chosen, dj-gui loads the core with the ROM and shows what the project would pin: the console, the core's build, whether coverage is recorded and where, what is hashed, the snapshot preset and the controller ([config.md](config.md#console-defaults)). If the core can't load the ROM it says why. Nothing is written until **Create project**, which makes the project and opens it.
 

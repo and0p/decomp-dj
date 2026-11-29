@@ -157,7 +157,8 @@ def check(c):
     # The flags the connector set while that played, against the decoder.
     run([exe, "-C", example(c), "connector-check"])
     if here() == "windows" and c.get("after"):
-        # Thwaite's decomp draws with OpenGL, which dj has no context for on Windows yet.
+        # Thwaite's decomp draws with OpenGL, and a runner with no GPU has only Windows'
+        # own OpenGL 1.1 (no Mesa is installed there yet).
         print(f"{c['name']}: the checks after the replay aren't run on Windows yet")
         return
     for cmd in c.get("after", []):

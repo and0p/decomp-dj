@@ -628,6 +628,7 @@ dependencies = [
  "sha1",
  "sha2",
  "toml 0.8.23",
+ "toml_edit 0.22.27",
  "uuid",
  "zip",
  "zstd",
@@ -648,6 +649,7 @@ dependencies = [
  "embed-resource",
  "rfd",
  "serde_json",
+ "toml 0.8.23",
 ]
 
 [[package]]
@@ -2722,6 +2724,7 @@ version = "0.8.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc1beb996b9d83529a9e75c17a1686767d148d70663143c7854d8b4a09ced362"
 dependencies = [
+ "indexmap",
  "serde",
  "serde_spanned 0.6.9",
  "toml_datetime 0.6.11",

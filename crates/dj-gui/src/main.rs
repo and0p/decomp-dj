@@ -29,6 +29,7 @@ mod edit;
 mod jobs;
 mod menu;
 mod new_project;
+mod settings;
 mod nodes;
 mod parity;
 mod playback;
@@ -207,6 +208,7 @@ struct Dialogs {
     discard: Option<Discard>,
     /// File > New project…
     new_project: Option<new_project::NewProject>,
+    settings: Option<settings::Settings>,
     /// Join with parent, waiting on its confirmation: (segment id, leave a marker, marker text).
     join: Option<(String, bool, String)>,
     /// Join chain, waiting on its confirmation: (top segment id, leave markers).
@@ -230,6 +232,7 @@ impl Default for Dialogs {
             save: None,
             discard: None,
             new_project: None,
+            settings: None,
             join: None,
             chain: None,
             frame: None,

@@ -144,6 +144,7 @@ impl App {
                     .selected_text(cur.label())
                     .width(60.0)
                     .show_ui(ui, |ui| {
+                        crate::widgets::no_gaps(ui);
                         for m in EndMode::ALL {
                             ui.selectable_value(&mut self.play.end_mode, m, m.label()).on_hover_text(m.tip());
                         }
@@ -170,6 +171,7 @@ impl App {
                         .selected_text(SPEEDS[self.play.speed].1)
                         .width(72.0)
                         .show_ui(ui, |ui| {
+                            crate::widgets::no_gaps(ui);
                             for (i, (_, label)) in SPEEDS.iter().enumerate() {
                                 if ui.selectable_label(self.play.speed == i, *label).clicked() {
                                     new = Some(i);

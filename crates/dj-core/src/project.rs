@@ -88,6 +88,10 @@ pub struct PortConfig {
     /// Controls the console doesn't have, left out of the GUI.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hide: Vec<String>,
+    /// The whole controller is left out of the GUI (a port the game doesn't read). Like
+    /// `hide`, it changes what is shown and nothing that plays.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -334,6 +338,22 @@ pub fn check_versions(t: &toml::Table) -> Result<Vec<String>> {
         warnings.push(format!("config.toml or .local/local.toml has settings this dj doesn't know, which it ignores: {} (from a newer dj, or a typo?)", unknown.join(", ")));
     }
     Ok(warnings)
+}
+
+/// Whether a config.toml and a local.toml with these texts would open as a project: both
+/// parse, and laid over each other they hold the settings dj reads, each of its type. For
+/// checking an edit before it is written.
+pub fn check_settings(config: &str, local: &str) -> Result<()> {
+    let mut t: toml::Table = toml::from_str(config).context("config.toml")?;
+    let mut l: toml::Table = toml::from_str(local).context(".local/local.toml")?;
+    expand_paths(&mut l);
+    merge_toml(&mut t, l);
+    let config: Config = toml::Value::Table(t.clone()).try_into().context("the project's settings")?;
+    let _: LocalConfig = toml::Value::Table(t).try_into().context("this machine's settings")?;
+    if config.format > PROJECT_FORMAT {
+        bail!("format {} is newer than this dj reads ({PROJECT_FORMAT})", config.format);
+    }
+    Ok(())
 }
 
 /// config.toml with .local/local.toml laid over it (docs/config.md#layering).
@@ -608,36 +628,34 @@ impl Project {
     /// Writes the keys `LocalConfig` owns into local.toml (removing those it leaves unset),
     /// and keeps every other key there, such as project settings overridden on this machine.
     pub fn save_local(&self, local: &LocalConfig) -> Result<()> {
-        std::fs::create_dir_all(self.local_dir())?;
-        let p = self.local_dir().join("local.toml");
-        let mut t = read_table(&p)?;
+        // Key by key, so the comments and the layout of a local.toml kept by hand stay.
+        let mut file = crate::tomlfile::TomlFile::open(&self.local_dir().join("local.toml"))?;
         let new = toml::Table::try_from(local)?;
         for k in LOCAL_KEYS {
-            let v = new.get(k).cloned();
+            let v = new.get(k);
             // The ROM and the core are `path` in a `[rom]` or `[core]` table, as in
             // config.toml, and the table keeps its other keys. An older `rom = "path"`
             // becomes the table here.
             if k == "rom" || k == "core" {
-                let mut tab = match t.remove(k) {
-                    Some(toml::Value::Table(tab)) => tab,
-                    _ => toml::Table::new(),
-                };
+                if file.get(&[k]).is_some_and(|old| !old.is_table()) {
+                    file.remove(&[k]);
+                }
                 match v {
-                    Some(v) => tab.insert("path".into(), v),
-                    None => tab.remove("path"),
-                };
-                if !tab.is_empty() {
-                    t.insert(k.into(), toml::Value::Table(tab));
+                    Some(v) => file.set(&[k, "path"], v)?,
+                    None => {
+                        file.remove(&[k, "path"]);
+                    }
                 }
                 continue;
             }
             match v {
-                Some(v) => t.insert(k.into(), v),
-                None => t.remove(k),
-            };
+                Some(v) => file.set(&[k], v)?,
+                None => {
+                    file.remove(&[k]);
+                }
+            }
         }
-        std::fs::write(&p, toml::to_string_pretty(&t)?)?;
-        Ok(())
+        file.save()
     }
 
     pub fn children(&self, id: Option<&str>) -> Vec<&str> {
@@ -840,32 +858,9 @@ impl Project {
 
     /// Sets `[core] build` in config.toml: only that line changes, the rest stays as written.
     pub fn set_core_build(&mut self, build: &str) -> Result<()> {
-        let path = self.root.join("config.toml");
-        let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-        let mut out: Vec<String> = vec![];
-        let mut in_core = false;
-        let mut wrote_build = false;
-        for l in text.lines() {
-            let t = l.trim_start();
-            if t.starts_with('[') {
-                if in_core && !wrote_build {
-                    out.push(format!("build = \"{build}\""));
-                    wrote_build = true;
-                }
-                in_core = t.starts_with("[core]");
-            }
-            let key = t.split('=').next().unwrap_or("").trim();
-            if in_core && key == "build" {
-                out.push(format!("build = \"{build}\""));
-                wrote_build = true;
-                continue;
-            }
-            out.push(l.to_string());
-        }
-        if in_core && !wrote_build {
-            out.push(format!("build = \"{build}\""));
-        }
-        write_atomic(&path, &(out.join("\n") + "\n"))?;
+        let mut file = crate::tomlfile::TomlFile::open(&self.root.join("config.toml"))?;
+        file.set(&["core", "build"], &build.into())?;
+        file.save()?;
         self.config.core.build = build.to_string();
         self.note_writer()
     }

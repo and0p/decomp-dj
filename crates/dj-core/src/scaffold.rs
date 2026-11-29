@@ -65,6 +65,18 @@ pub struct RegionNote {
     pub differs_from_rom: bool,
 }
 
+/// Where a new project's symbol map goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SymbolsPlace {
+    /// Copied into `symbols/` under its own name: what `dj init --symbols` does.
+    Folder,
+    /// Copied into the project's folder under this file name (`symbols_copy_path`).
+    Copy(String),
+    /// Used where it is: config.toml names it by its path from the project's folder
+    /// (`path_from`), so a map a build writes again is read as it is then.
+    InPlace,
+}
+
 /// A project that `write` would make.
 #[derive(Clone, Debug)]
 pub struct InitPlan {
@@ -76,8 +88,11 @@ pub struct InitPlan {
     pub core_chosen_for: Option<&'static str>,
     /// The first root segment to make.
     pub segment: Option<FirstSegment>,
-    /// The symbol map to copy, which `config.symbols` already names.
+    /// The symbol map, which `config.symbols` names (by where `symbols_place` puts it, once
+    /// `write` has).
     pub symbols: Option<PathBuf>,
+    /// What `write` does with the symbol map.
+    pub symbols_place: SymbolsPlace,
     /// A file name to copy the ROM to in the project's folder (`rom_copy_path`); the
     /// project then uses the copy. None: the ROM is used where it is.
     pub copy_rom: Option<String>,
@@ -261,6 +276,7 @@ pub fn propose_with(req: &InitRequest, profiles: ProfileLookup) -> Result<InitPl
             device: "JOYPAD".into(),
             labels: profile.map(|c| c.labels.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()).unwrap_or_default(),
             hide: profile.map(|c| c.hide.iter().map(|h| h.to_string()).collect()).unwrap_or_default(),
+            hidden: false,
         })
         .collect();
     let controllers = Controllers::count(&ports, &p.inputs);
@@ -280,7 +296,7 @@ pub fn propose_with(req: &InitRequest, profiles: ProfileLookup) -> Result<InitPl
         cache,
         compare: vec![],
     };
-    Ok(InitPlan { dir, rom: req.rom.clone(), core: core_path, core_chosen_for, segment: req.segment.clone(), symbols: req.symbols.clone(), copy_rom: None, gitignore: true, config, connector: p.connector, regions: p.regions, console: profile.map(|c| c.console), notes, controllers })
+    Ok(InitPlan { dir, rom: req.rom.clone(), core: core_path, core_chosen_for, segment: req.segment.clone(), symbols: req.symbols.clone(), symbols_place: SymbolsPlace::Folder, copy_rom: None, gitignore: true, config, connector: p.connector, regions: p.regions, console: profile.map(|c| c.console), notes, controllers })
 }
 
 /// The core dj would make a ROM's project with, and whether it is on this machine.
@@ -366,22 +382,47 @@ const PROJECT_ENTRIES: [&str; 7] = ["config.toml", "annotations.toml", ".gitigno
 /// `name` must be a file's name alone, not one of the project's own, and not a file that is
 /// already there (unless it is the ROM itself, which then needs no copy).
 pub fn rom_copy_path(dir: &Path, name: &str, rom: &Path) -> Result<PathBuf> {
+    copy_path(dir, name, rom, "the ROM's copy")
+}
+
+/// The same for a copy of the symbol map `map`.
+pub fn symbols_copy_path(dir: &Path, name: &str, map: &Path) -> Result<PathBuf> {
+    copy_path(dir, name, map, "the symbol map's copy")
+}
+
+fn copy_path(dir: &Path, name: &str, from: &Path, what: &str) -> Result<PathBuf> {
     let name = name.trim();
     if name.is_empty() {
-        bail!("the ROM's copy needs a file name");
+        bail!("{what} needs a file name");
     }
     let mut parts = Path::new(name).components();
     if !matches!((parts.next(), parts.next()), (Some(std::path::Component::Normal(_)), None)) || name.contains(['/', '\\']) {
-        bail!("`{name}` isn't a file name alone: the ROM's copy goes straight into the project's folder");
+        bail!("`{name}` isn't a file name alone: {what} goes straight into the project's folder");
     }
     if PROJECT_ENTRIES.iter().any(|e| e.eq_ignore_ascii_case(name)) {
-        bail!("`{name}` is one of the project's own names: choose another for the ROM's copy");
+        bail!("`{name}` is one of the project's own names: choose another for {what}");
     }
     let dest = dir.join(name);
-    if dest.exists() && !same_file(&dest, rom) {
-        bail!("{} is already there: choose another name for the ROM's copy", dest.display());
+    if dest.exists() && !same_file(&dest, from) {
+        bail!("{} is already there: choose another name for {what}", dest.display());
     }
     Ok(dest)
+}
+
+/// `file` as a path from the folder `root`, with `/`: `build/game.dbg`, or `../build/game.dbg`
+/// for a file beside the folder. When the two share no folder (another drive, or only the
+/// root of the disk), the file's full path. Both must be there.
+pub fn path_from(root: &Path, file: &Path) -> Result<String> {
+    let root = std::fs::canonicalize(root).with_context(|| format!("reading {}", root.display()))?;
+    let file = std::fs::canonicalize(file).with_context(|| format!("reading {}", file.display()))?;
+    let (r, f): (Vec<_>, Vec<_>) = (root.components().collect(), file.components().collect());
+    let shared = r.iter().zip(&f).take_while(|(a, b)| a == b).count();
+    let folders = r.iter().take(shared).filter(|c| matches!(c, std::path::Component::Normal(_))).count();
+    if folders == 0 {
+        return Ok(file.to_string_lossy().into_owned());
+    }
+    let up = std::iter::repeat("..".to_string()).take(r.len() - shared);
+    Ok(up.chain(f[shared..].iter().map(|c| c.as_os_str().to_string_lossy().into_owned())).collect::<Vec<_>>().join("/"))
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -499,15 +540,45 @@ impl InitPlan {
         }
         // Before anything is made: a name the copy can't have makes nothing.
         let copy = self.copy_rom.as_deref().map(|name| rom_copy_path(dir, name, &self.rom)).transpose()?;
+        let map_copy = match (&self.symbols, &self.symbols_place) {
+            (Some(map), SymbolsPlace::Copy(name)) => Some(symbols_copy_path(dir, name, map)?),
+            _ => None,
+        };
+        if let (Some(a), Some(b)) = (&copy, &map_copy) {
+            if a.file_name().map(|n| n.to_ascii_lowercase()) == b.file_name().map(|n| n.to_ascii_lowercase()) {
+                bail!("the ROM's copy and the symbol map's can't both be named {}", a.file_name().unwrap_or_default().to_string_lossy());
+            }
+        }
         std::fs::create_dir_all(dir.join("segments"))?;
         std::fs::create_dir_all(dir.join("blobs"))?;
-        if let Some(s) = &self.symbols {
-            let fname = s.file_name().ok_or_else(|| anyhow!("bad symbols path"))?;
-            std::fs::create_dir_all(dir.join("symbols"))?;
-            std::fs::copy(s, dir.join("symbols").join(fname)).with_context(|| format!("copying {}", s.display()))?;
+        let mut config = self.config.clone();
+        if let Some(map) = &self.symbols {
+            let copy_to = |dest: &Path| -> Result<()> {
+                if !same_file(dest, map) {
+                    std::fs::copy(map, dest).with_context(|| format!("copying {} to {}", map.display(), dest.display()))?;
+                }
+                Ok(())
+            };
+            // config.toml names the map by where it is once the project is made.
+            let file = match (&self.symbols_place, &map_copy) {
+                (SymbolsPlace::Copy(_), Some(dest)) => {
+                    copy_to(dest)?;
+                    dest.file_name().unwrap_or_default().to_string_lossy().into_owned()
+                }
+                (SymbolsPlace::InPlace, _) => path_from(dir, map)?,
+                _ => {
+                    let fname = map.file_name().ok_or_else(|| anyhow!("bad symbols path"))?;
+                    std::fs::create_dir_all(dir.join("symbols"))?;
+                    copy_to(&dir.join("symbols").join(fname))?;
+                    format!("symbols/{}", fname.to_string_lossy())
+                }
+            };
+            if let Some(entry) = config.symbols.first_mut() {
+                entry.file = file;
+            }
         }
         let path = dir.join("config.toml");
-        std::fs::write(&path, toml::to_string_pretty(&self.config)?)?;
+        std::fs::write(&path, toml::to_string_pretty(&config)?)?;
         let mut col = Project::open(dir)?;
         let rom = match &copy {
             Some(dest) => {
@@ -549,7 +620,7 @@ mod tests {
     use crate::controls::control_from_name;
 
     fn port(port: u32, hide: &[&str], labels: &[(&str, &str)]) -> PortConfig {
-        PortConfig { port, device: "JOYPAD".into(), hide: hide.iter().map(|h| h.to_string()).collect(), labels: labels.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() }
+        PortConfig { port, device: "JOYPAD".into(), hidden: false, hide: hide.iter().map(|h| h.to_string()).collect(), labels: labels.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() }
     }
 
     fn named(port: u32, controls: &[&str]) -> Vec<(crate::format::InputKey, String)> {

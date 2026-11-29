@@ -135,6 +135,7 @@ impl App {
         egui::Window::new(t::STICK_PAD_TITLE).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 egui::ComboBox::from_id_salt("stick_pad_port").width(48.0).selected_text(format!("P{}", port + 1)).show_ui(ui, |ui| {
+                    crate::widgets::no_gaps(ui);
                     for p in &ports {
                         ui.selectable_value(&mut self.pad.port, *p, format!("P{}", p + 1));
                     }

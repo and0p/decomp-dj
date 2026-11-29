@@ -130,6 +130,7 @@ One table per controller port, giving the device plugged in at power-on. Segment
 | `device` | `NONE`, `JOYPAD`, `MOUSE`, `KEYBOARD`, `LIGHTGUN`, `ANALOG`, `POINTER`, or a raw libretro device number (for subclassed devices). |
 | `labels` | Optional. What to call this port's controls in the GUI, instead of the core's names: a table of control to label. |
 | `hide` | Optional. Controls the console doesn't have, left out of the GUI: a list of controls. |
+| `hidden` | Optional. `true` leaves the whole controller out of the GUI: for a port the game doesn't read. Like `labels` and `hide`, it only changes what the GUI shows. |
 
 Ports that aren't listed keep the core's default.
 
@@ -216,7 +217,7 @@ Symbol maps that roll coverage up into functions and basic blocks ([coverage.md]
 
 | Key | Required | Meaning |
 | --- | --- | --- |
-| `file` | yes | Path relative to the project root. |
+| `file` | yes | The map's path. A relative path is from the project's folder, which is what `config.toml` should hold; a full path is read too, for a map in `local.toml` that is this machine's own. |
 | `format` | yes | One of the formats in coverage.md. `dj init --symbols FILE` guesses it from the file name. |
 | `rom_header` | no | Subtracted from the map's file offsets (`ca65-dbg`, `splat`, `ld-map`) or load addresses (`elf`) to give region offsets: the bytes before the region's data in the ROM file, or, for an ELF, the address of the ROM file's first byte (`0x08000000` on the GBA). Default: where the connector says the region lies in the ROM file; else 16 for an iNES ROM, otherwise 0. The bytes the decoder reads are always taken from where the connector says, when it has said. |
 | `region` | no | The connector region the offsets belong to. Default `PRG`. Only `PRG` is rolled up for now. |

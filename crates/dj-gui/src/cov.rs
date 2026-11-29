@@ -1081,6 +1081,7 @@ impl App {
                     })
                     .width(110.0)
                     .show_ui(ui, |ui| {
+                        crate::widgets::no_gaps(ui);
                         ui.selectable_value(&mut self.cov.sort, Sort::Rom, t::ROM_ORDER);
                         ui.selectable_value(&mut self.cov.sort, Sort::MostUncovered, t::MOST_UNCOVERED).on_hover_text(t::MOST_UNCOVERED_TIP);
                         ui.selectable_value(&mut self.cov.sort, Sort::LeastCovered, t::LEAST_COVERED).on_hover_text(t::LEAST_COVERED_TIP);

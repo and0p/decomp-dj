@@ -211,7 +211,7 @@ decomp's CI can run it after each build ([ci.md](ci.md)).
 | File | New project… ([below](#new-project)), Open project…, Save (Ctrl/Cmd+S): writes every unsaved segment and moves drafts into `segments/`; when that would leave segments dirty it offers **Clean, then save** or **Save anyway**. Clean, then save saves at once only if the clean changed no ending; otherwise it stops with the changed endings marked **!** and offers **Save**, **Save anyway** or **Review first**, so nothing unreviewed is saved without asking. Save selected segment (writes only that segment's file), Revert selected segment (drops only its unsaved changes and puts back its file; undo brings them back), Reload all from disk (every segment, dropping all unsaved edits), Options… (not yet: GUI preferences), Keyboard mapping… ([below](#recording)), Quit. With unsaved edits, Open, Reload all and Quit (also the window's close button) ask first: **Save and …**, **Discard and …** or **Cancel**. Drafts nobody edited here don't count: they stay in `.local/drafts/`. |
 | Edit | Undo, Redo, Cut, Copy, Paste at play cursor ([editing.md](editing.md#undo-cut-copy-and-paste)), Select all (Ctrl/Cmd+A: every press in the piano roll), Drag to draw inputs (off to begin with; [editing.md](editing.md#piano-roll)); then the segment edits and Add event at playhead (E) ([editing.md](editing.md#segment-editing)) |
 | View | Zoom in, Zoom out, Follow playhead, Return to the edit ([editing.md](editing.md#return-to-the-edit)), Show every joypad button, Stick pad ([editing.md](editing.md#stick-axes)), Debug console ([below](#debug-console)) |
-| Project | Clean all segments, Replay everything, Use the local database ([database.md](database.md#in-the-gui)), Set ROM…, Set core…, Project settings… (not yet) |
+| Project | Clean all segments, Replay everything, Use the local database ([database.md](database.md#in-the-gui)), Set ROM…, Set core…, Project settings… ([below](#project-settings)) |
 | Emulation | Play/pause, step, go to start or end, Export save RAM, New root segment from this save ([editing.md](editing.md#a-root-from-a-save-file)), Snapshot memory |
 | Compare | Comparison core, Run, Sync now, Check parity, Re-run old failures or Stop re-running ([above](#comparison-cores)) |
 | MCP | Enable MCP (off by default), Show agent drafts, follow an agent session, Stop following, Share my view with agents ([mcp.md](mcp.md#the-gui)) |
@@ -220,18 +220,75 @@ decomp's CI can run it after each build ([ci.md](ci.md)).
 
 **File > New project…** (and **New project…** where no project is open) makes a project as `dj init` does ([install.md](install.md#a-first-project)), in one form:
 
-| Field | What it is | Starts as |
-| --- | --- | --- |
-| ROM file | The game's ROM. Choosing it fills in the rest | empty |
-| Folder | The project's own folder: `config.toml`, `segments/` and `blobs/` go straight into it | `.dj` beside the ROM |
-| Name | The project's name | The ROM file's name for a project in `.dj`, else the folder's |
-| Core | The cores in the folders dj looks in (`$DJ_CORES`, `cores/` next to the program, `build/cores/`), the one for the ROM's console marked as suggested, and **Other core file…** | The suggested core |
-| Symbol map | Optional, copied into `symbols/` | none |
-| Make a first segment | A root segment of 60 frames from power-on, to record into | on |
-| Copy the ROM into the project's folder, as | Copies the ROM into the folder under the name beside it, and the project uses the copy. The name must be a file name alone, and a file already there is never overwritten. Some cores tell the console from the name's ending, so keep the ROM's own if the core needs it | off, `baseline.rom` |
-| Add a .gitignore | Puts `.local/`, and the ROM when it is in the project's folder, in the folder's `.gitignore`. Lines are added to one that is there, never taken away. Off: dj writes no `.gitignore` | on |
+The form has five sections:
+
+| Section | Field | What it is | Starts as |
+| --- | --- | --- | --- |
+| Project | Name | The project's name | The folder's name once one is chosen; the ROM file's name for a project in `.dj`, or while there is no folder |
+| | Folder | The project's own folder: `config.toml`, `segments/` and `blobs/` go straight into it. It is yours to choose, and never filled in from the ROM | empty |
+| ROM | File | The game's ROM. Choosing it sets the name and the core | empty |
+| | Copy it into the project's folder, as | Copies the ROM into the folder under the name beside it, and the project uses the copy. The name must be a file name alone, and a file already there is never overwritten. The name starts as `baseline` with the ROM's own ending (`baseline.nes`), which some cores tell the console from, so keep it if the core needs it | off |
+| Core | Core | The cores in the folders dj looks in (`$DJ_CORES`, `cores/` next to the program, `build/cores/`), the one for the ROM's console marked as suggested, and **Other core file…** | None selected |
+| Symbol map (optional) | File | The project reads it where it is, by its path from the project's folder (`../build/game.dbg`), so a map your build writes again is followed. One can be added later in Project settings | none |
+| | Copy it into the project's folder, as | Copies the symbol map into the folder under the name beside it, and the project reads the copy. The name starts as `symbol` with the map's own ending (`symbol.dbg`); the format is recorded in the project, so the name needn't say it | off |
+| Options | Add a .gitignore | Puts `.local/`, and the ROM when it is in the project's folder, in the folder's `.gitignore`. Lines are added to one that is there, never taken away. Off: dj writes no `.gitignore` | on |
+| | Make a first segment | A root segment of 60 frames from power-on, to record into | on |
+
+Choosing a ROM selects the core for its console whenever no usable core is selected; a core you chose yourself stays. With no core selected the form says nothing about it, and **Create project** just waits, until you open the core menu or choose a ROM that dj finds no core for.
 
 Once the ROM and the core are chosen, dj-gui loads the core with the ROM and shows what the project would pin: the console, the core's build, whether coverage is recorded and where, what is hashed, the snapshot preset and the controller ([config.md](config.md#console-defaults)). If the core can't load the ROM it says why. Nothing is written until **Create project**, which makes the project and opens it.
+
+### Project settings
+
+**Project > Project settings…** edits `config.toml` and this machine's `.local/local.toml` in one table ([config.md](config.md#layering)). Sections are on the left; **Search settings** finds a setting by its name or description in any of them. **Project** holds the project's name and, under their own headings, the ROM's and the core's settings. Each setting's name is on a line of its own, with its two cells under it.
+
+| Part | What it does |
+| --- | --- |
+| Project column | The setting's value in `config.toml`, which everyone on the project shares. Empty shows "not set" |
+| This machine column | The value in `.local/local.toml`, which wins on this machine. It shows "inherit" until it is given a value of its own; emptying it goes back to inheriting |
+| Local | The last page: the settings that are this machine's own, under the headings App, Recording and Agents. They have no Project column, and an empty cell says "default". (If `config.toml` does set one of them, the column shows under that heading.) |
+| A dot on a cell | The cell is changed and not saved. Hover for what the file has; click to put it back. The section's name carries the same mark with a count |
+| "pinned" beside a setting | Pinned: every segment's hashes were recorded with it (the ROM's hash, the core's build, what is hashed, the tick). Its mark is the warning colour, and the window says how many changes turn every segment dirty |
+| `#` beside a cell | The setting's comment in that file: the `#` lines directly above it. Bold when there is one (hover to read it); click to edit it under the table. A setting the file doesn't have can't carry one |
+| `#` beside a section's name | The comment above that section's table in `config.toml` |
+| Lists (`hash.regions`) | One chip per name: click a chip to remove it, type a name and press Enter to add one |
+
+**Save** writes only what changed, a key at a time: the rest of each file, its comments, order and spacing, stays as written. Both files are checked as a project first, and nothing is written if the project wouldn't open (a missing name, a value of the wrong kind). Saving opens the project again, so segments with unsaved edits have to be saved or discarded first. **Discard changes** puts every setting back to what the files have and leaves the window open; **Close** closes it. Either asks first in a pop-up when changes aren't saved: **Discard changes** there goes ahead, **Cancel** returns to the settings. The window opens 900 points wide (less in a smaller app window) and can be moved and resized within the app's window.
+
+**Controllers** holds the project's `[[ports]]` and this machine's recording keys (`[keyboard]`). Each port is a section that opens. The line that stays shows its number, its device and a **Hidden** tick, which leaves the whole controller out of the piano roll (`hidden = true`), so a hidden port can be seen without opening it. Inside are the port's number and **Device** (what is plugged in at power-on), **Remove port**, and a table of its inputs:
+
+| Column | What it is | Saved in |
+| --- | --- | --- |
+| Input | The input as segment files name it (`B`, `L2`, `LEFT X`). The table lists the inputs the loaded core names on that port, with each named stick's two directions under it, and any the file already labels or hides. For a core that names none, or when no core is loaded, it lists every joypad button | |
+| Core calls it | The core's own name for the input | |
+| Label | What the piano roll calls it instead. Empty uses the core's name. A label on a stick's direction makes it a button ([config.md](config.md#naming-the-controls)) | `config.toml` |
+| Show | Unticked, the input is in the port's `hide` list and the piano roll leaves it out | `config.toml` |
+| Key | The key that plays the input while recording ([Recording](#recording)). Click it, then press the key; Escape cancels and is never bound; the small **x** takes the key off. A key given to one input leaves the input that had it. A stick's axis takes no key; its directions do | `.local/local.toml` |
+
+There is one set of keys, for whichever port is being recorded, so every port's table shows the same ones. Under the ports are the two recording keys, **Commit** and **Rewind**, and **Default keys**. File > Keyboard mapping… opens this page (with no project open, it opens the keys in a dialog of their own).
+
+Labels, Show and Hidden only change what the GUI shows: no segment or hash depends on them. The window edits the project's ports; a `[[ports]]` list in `local.toml`, which replaces the project's whole on that machine, is edited in the file, and the page says when there is one.
+
+**Symbol maps** (`[[symbols]]`) has two tabs, **Project** and **This machine**, for which file's list is shown: `local.toml`'s list replaces the project's whole, so this machine either inherits the project's list or has one of its own. **Give this machine its own list** starts it as a copy, **Back to inherit** removes it, and **Put back** returns the list shown to what the file has.
+
+A symbol map is a row with its file and format. The file can be typed, or chosen with **Browse**, which writes it as its path from the project's folder (`../build/game.dbg` for one beside it) and copies nothing; a file that shares no folder with the project keeps its full path, and the window says that it only works on this machine. Browse also sets the format from the file's name when none is chosen. **More** opens `rom_header`, `region` and `cpu_base` under it (hex with `0x` is read), and **Up** reorders: symbol maps are read in order, and the first to describe some bytes wins.
+
+A list is saved entry by entry: an entry that didn't change stays as written, and a key the window has no cell for is kept.
+
+**Core options** (`[core.options]`) lists every option the loaded core has, with those the files set:
+
+| Part | What it does |
+| --- | --- |
+| Project / This machine | The option's value in each file. Each is a menu of the values the core takes. An empty Project cell says "core's default"; an empty This machine cell says "inherit" |
+| A dot before the name | The option isn't at the core's default. Hover the name for the default |
+| A greyed name | The files set the option, but this core doesn't read it |
+| `#` | The option's comment, as for any setting |
+
+Every option is pinned: changing one turns every segment dirty. When the core isn't loaded (no ROM or core set), only the options the files set are listed, as text. Search finds an option by its name.
+
+**Comparison cores** (`[[compare]]`) has a section that opens per core, its name on the line that stays. Entries are shared by name across the two files, so each key has a Project cell and a This machine cell, as the plain settings do: `path` (with **Browse**, which sets this machine's), `content`, `sync`, `preroll`, `options`, `build` and `sha256` ([config.md](config.md#compare-optional-repeatable)). `content` is typed: `true`, `false`, or the path of a file. `options` are the core's own, added as `NAME=value` and removed with a click; this machine's are added to the project's. A core can also be this machine's alone, all of it in `local.toml` with nothing in the project: **Add for this machine only** makes one, and the **In the project** tick on an entry's line says which it is (cleared, the Project cells are greyed out; clearing it on a core the project has takes the entry out of `config.toml` on Save). Renaming or removing an entry does so in both files. A key the window has no cell for is kept, and the section names it.
+
+**Decoders** (`[[decoders]]`) is a list like Symbol maps: a row per plugin with its `path` and **Browse**, and `sha256` and `name` under **More**.
 
 - A process holds one core at a time, so the check lets go of the open project's core; **Cancel** loads it again. Unsaved edits aren't touched: opening the new project asks about them as Open project… does.
 - If the core dj suggests isn't on this machine, the form names the script that builds it.

@@ -23,7 +23,7 @@
 
 Decompiling and porting a retro game is an arduous task, even with AI assistance:
 * Byte-exact decomps are costly and time-consuming, but non-matching decomps require extensive bug testing.
-* Porting is required to avoid emulating original syscalls on modern hardware, introducing innaccuracies when not accounting for original hardware quirks and timing.
+* Porting is required to avoid emulating original syscalls on modern hardware, introducing innaccuracies when not accounting for original hardware and timing quirks.
 * Accurate symbol names and comments require hands-on dynamic analysis.
 
 These issues require developers to emulate the games and play them into specific states for dynamic analysis and comparison, leaving a messy trail of save states on their local machines. These save states often contain copyrighted data, so they cannot be committed to an open-source repo for collaborators. AI agents will often reference these files in clean-room analysis and documentation, leading to confusing mentions of files called `about_to_land_power_atk_on_abb_lvl_6_again.sav` that don't live in the repo.
@@ -32,15 +32,21 @@ These issues require developers to emulate the games and play them into specific
 
 ## Supported Systems
 
+These are libretro cores patched with extension functions that let us hook into execution, read more memory, and decode. The patches are stored in [connectors/](./connectors/).
+
 * NES
 * SNES
 * Gameboy / Gameboy Color
 * Gameboy Advanced
 * N64
-* Sega Genesis / Mega Drive, Sega/Mega CD, Master System, Game Gear & SG-1000 
+* Sega Genesis / Mega Drive, Sega/Mega CD, Master System, Game Gear & SG-1000
+
+More coming soon!
 
 ## Quick Start
+*This documentation is WIP as the app is still in alpha.*
 
+### Project Setup
 1. Download the latest [release](https://github.com/and0p/decomp-dj/releases/) for your OS and extract it
 2. Run `dj-gui`
 3. Create **New Project**
@@ -49,14 +55,31 @@ These issues require developers to emulate the games and play them into specific
    3. The libretro emulator core should be selected by default based on the ROM. You can also specify your own.
    4. (Optional) Select a symbol file. This will name game functions and build the coverage graph more accurately.
 
-From there: 
+### Creating input segments and getting coverage
 - Add inputs in the piano roll or by playing the game in real time (inputs can be mapped under the File menu).
-- Split and branch segments to reach different game states by right clicking on segments or under the Edit menu.
+- Split and branch segments to reach different game states by right clicking on segments or under the Edit menu. Note that child segments will be marked "dirty" when their parent segments are modified in any way. Replaying all of the downstream child segments (Project -> Clean all segments) will "clean" them, though that doesn't guarantee that they have ended the same way or produced meaningful gameplay.
 - Track coverage in the coverage tab. The symbol file can be updated during decomp and annotation, giving names to functions that may hint at how to reach them in the game. `[[unreachable]]` and `[[data]]` in `annotations.toml` can also mark address ranges to ignore.
 
-This documentation is WIP as the app is still in alpha.
+### Keeping emulator playback deterministic
+Some emulator/game combos will not be deterministic:
+- A segment of the game played through from system boot ends one way, but playing the segment from its starting savestate produces a different result.
+- Playing a segment from a mid-point produces different results that from its beginning.
+- Playing the same segment twice produces slightly different results.
+
+Any non-deterministic segment will produce a warning, indicating that the hash of memory was not the same as the last time it was run unmodified.
+
+These is no single fix for these issues. Some games may need a small patch to make RNG more deterministic. Another might need certain flags to be set in the libretro emulator core to enforce extra accuracy.
+
+### Checking parity with a port
+You can check that a port is frame-perfect by wrapping it as a libretro core and selecting it as a comparson. By default decomp-dj will expect to compare its memory on VBLANK. This will only work if your port/decomp has the same memory layout as the game and that the original game ticks at the refresh rate with no slowdowns.
+
+Most likely you'll want to expose some custom libretro extension functions for custom parity checking and specify the tick function end address(es) in the original game to synchronize with.
+
+*More documentation on this incoming*
 
 ## Project Schema
+
+TODO
 
 ## Tips
 
@@ -70,7 +93,7 @@ This documentation is WIP as the app is still in alpha.
 * Input
   * Lightgun, mouse, and some other input types
   * Recording input with an actual controller
-* Support more systems out of the box, including input and snapshot profiles.
+* Support more systems out of the box.
 
 ## License
 

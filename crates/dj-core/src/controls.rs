@@ -69,6 +69,8 @@ pub struct Controls {
     /// The project's, which win.
     labels: BTreeMap<InputKey, String>,
     hidden: BTreeSet<InputKey>,
+    /// The ports (from 0) the project hides whole.
+    hidden_ports: BTreeSet<u32>,
     /// The console's units for the main stick, where dj can convert to them.
     units: Option<crate::tas::profile::StickUnits>,
 }
@@ -85,6 +87,9 @@ impl Controls {
                 }
             }
             c.hidden.extend(p.hide.iter().filter_map(|n| control_from_name(p.port - 1, n)));
+            if p.hidden {
+                c.hidden_ports.insert(p.port - 1);
+            }
         }
         c
     }
@@ -129,8 +134,9 @@ impl Controls {
         self.labels.get(&key).or_else(|| self.core.get(&key)).map(String::as_str)
     }
 
+    /// Whether the project hides `key`: by name, or with its whole port.
     pub fn hidden(&self, key: InputKey) -> bool {
-        self.hidden.contains(&key)
+        self.hidden.contains(&key) || self.hidden_ports.contains(&key.port)
     }
 
     /// Whether the core named `port`'s controls. When it didn't, show the usual ones.
@@ -161,7 +167,20 @@ mod tests {
     use super::*;
 
     fn port(labels: &[(&str, &str)], hide: &[&str]) -> PortConfig {
-        PortConfig { port: 1, device: "JOYPAD".into(), labels: labels.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(), hide: hide.iter().map(|s| s.to_string()).collect() }
+        PortConfig { port: 1, device: "JOYPAD".into(), labels: labels.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(), hide: hide.iter().map(|s| s.to_string()).collect(), hidden: false }
+    }
+
+    #[test]
+    fn a_hidden_port() {
+        let key = |port, name| control_from_name(port, name).unwrap();
+        let core = [(key(0, "B"), "Jump".to_string()), (key(1, "B"), "Jump".to_string())];
+        let mut two = port(&[], &[]);
+        two.port = 2;
+        two.hidden = true;
+        let c = Controls::new(&core, &[port(&[], &[]), two]);
+        // Every control of the hidden port is hidden, named by the core or not.
+        assert!(c.has(key(0, "B")) && !c.hidden(key(0, "A")));
+        assert!(!c.has(key(1, "B")) && c.hidden(key(1, "B")) && c.hidden(key(1, "A")));
     }
 
     #[test]

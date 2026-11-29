@@ -74,6 +74,11 @@ impl Core {
         .unwrap_or_default()
     }
 
+    /// Every option the core declared: its default, and the values it takes.
+    pub fn option_choices(&self) -> BTreeMap<String, (String, Vec<String>)> {
+        with_host(self.slot, |h| h.option_defs.clone()).unwrap_or_default()
+    }
+
     pub fn load_game(&mut self, rom: &Path) -> Result<()> {
         let _call = CallGuard::enter(self.slot, 4);
         let data = std::fs::read(rom).with_context(|| format!("reading {}", rom.display()))?;

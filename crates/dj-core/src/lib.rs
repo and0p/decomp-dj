@@ -27,3 +27,4 @@ pub mod controls;
 pub mod crash;
 pub mod recovery;
 pub mod style;
+pub mod tomlfile;

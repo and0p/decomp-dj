@@ -45,11 +45,21 @@ impl App {
         }
     }
 
+    /// File > Keyboard mapping…: with a project open the keys are on the settings' Controllers
+    /// page, beside the inputs they play; without one, in a dialog of their own.
+    pub(crate) fn keyboard_mapping(&mut self) {
+        if self.col.is_some() {
+            self.controller_settings();
+        } else {
+            self.dlg.mapping = Some(record::MappingDialog::new(&self.rec.bindings));
+        }
+    }
+
     /// The buttons held on the keyboard now, on the controller being recorded. None while
     /// the keyboard belongs to a text field or a dialog: nothing is recorded then.
     pub(crate) fn held_chord(&self) -> Option<Vec<InputKey>> {
         let ctx = egui_ctx();
-        if ctx.egui_wants_keyboard_input() || self.dlg.mapping.is_some() {
+        if ctx.egui_wants_keyboard_input() || self.dlg.mapping.is_some() || self.dlg.settings.is_some() {
             return None;
         }
         let held = ctx.input(|i| i.keys_down.clone());
@@ -162,7 +172,7 @@ impl App {
             self.set_recording(false);
             return;
         }
-        if ctx.egui_wants_keyboard_input() || self.dlg.mapping.is_some() {
+        if ctx.egui_wants_keyboard_input() || self.dlg.mapping.is_some() || self.dlg.settings.is_some() {
             self.rec.hold = None;
             self.rec.resume = false;
             return;
@@ -332,7 +342,7 @@ impl App {
             self.save_record_settings();
         }
         if open_mapping {
-            self.dlg.mapping = Some(record::MappingDialog::new(&self.rec.bindings));
+            self.keyboard_mapping();
         }
     }
 }

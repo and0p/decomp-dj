@@ -303,6 +303,26 @@ fn the_first_segment_and_gitignore() {
     assert!(format!("{:#}", plan.write().unwrap_err()).contains("already there"));
     assert_eq!(entries(&dir4), ["baseline.rom"]);
 
+    // The symbol map read where it is, by its path from the project's folder, or copied
+    // into the folder under another name.
+    let map = tmp.join("build").join("game.mlb");
+    std::fs::create_dir_all(map.parent().unwrap()).unwrap();
+    std::fs::write(&map, "P:0000:reset\n").unwrap();
+    let mut with_map = propose(&InitRequest { dir: Some(tmp.join("inplace")), rom: tmp.join("My Game.bin"), core: Some(lib.clone()), symbols: Some(map.clone()), ..Default::default() }).unwrap();
+    with_map.symbols_place = dj_core::scaffold::SymbolsPlace::InPlace;
+    with_map.write().unwrap();
+    assert_eq!(Project::open(&tmp.join("inplace")).unwrap().config.symbols[0].file, "../build/game.mlb");
+    assert!(!tmp.join("inplace/symbols").exists());
+    with_map.dir = tmp.join("mapcopy");
+    with_map.symbols_place = dj_core::scaffold::SymbolsPlace::Copy("symbol.mlb".into());
+    with_map.copy_rom = Some("SYMBOL.mlb".into());
+    assert!(format!("{:#}", with_map.write().unwrap_err()).contains("can't both be named"));
+    with_map.copy_rom = None;
+    with_map.write().unwrap();
+    let made = Project::open(&tmp.join("mapcopy")).unwrap();
+    assert_eq!((made.config.symbols[0].file.as_str(), made.config.symbols[0].format.as_str()), ("symbol.mlb", "mesen-mlb"));
+    assert!(tmp.join("mapcopy/symbol.mlb").is_file());
+
     // Without a .gitignore: none is written.
     std::fs::remove_file(dir4.join("baseline.rom")).unwrap();
     plan.gitignore = false;

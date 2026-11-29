@@ -2,7 +2,7 @@
 
 use crate::strings as t;
 use crate::widgets::{KEEP_MENU_OPEN, KeepMenuOpen};
-use crate::{App, Clean, Discard, record};
+use crate::{App, Clean, Discard};
 use eframe::egui;
 
 impl App {
@@ -40,7 +40,7 @@ impl App {
                 ui.separator();
                 ui.add_enabled(false, egui::Button::new(t::OPTIONS)).on_disabled_hover_text(t::COMING_YOUR_GUI_PREFERENCES_FROM_TIP);
                 if ui.button(t::KEYBOARD_MAPPING).on_hover_text(t::KEYBOARD_MAPPING_TIP).clicked() {
-                    self.dlg.mapping = Some(record::MappingDialog::new(&self.rec.bindings));
+                    self.keyboard_mapping();
                 }
                 ui.separator();
                 if ui.button(t::QUIT).clicked() {
@@ -177,7 +177,9 @@ impl App {
                         self.set_local(None, Some(f));
                     }
                 }
-                ui.add_enabled(false, egui::Button::new(t::PROJECT_SETTINGS)).on_disabled_hover_text(t::COMING_EDIT_THE_PROJECT_S_TIP);
+                if ui.add_enabled(has_col, egui::Button::new(t::PROJECT_SETTINGS)).on_hover_text(t::PROJECT_SETTINGS_TIP).clicked() {
+                    self.project_settings();
+                }
             }));
             bar.push(ui.menu_button(t::EMULATION_MENU, |ui| {
                 let has = self.pb.is_some();

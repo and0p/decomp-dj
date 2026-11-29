@@ -4,31 +4,51 @@
 
 use crate::strings as t;
 use crate::{App, Discard};
-use dj_core::scaffold::{self, CoreSuggestion, FirstSegment, InitPlan, InitRequest};
+use dj_core::scaffold::{self, CoreSuggestion, FirstSegment, InitPlan, InitRequest, SymbolsPlace};
 use eframe::egui::{self, RichText};
 use std::path::{Path, PathBuf};
 
 /// The ROM, the core and the symbol map a check was made with.
 type Checked = (PathBuf, PathBuf, Option<PathBuf>);
 
+/// The core menu's choice.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Pick {
+    /// Nothing yet: how the form starts.
+    None,
+    /// One of the cores dj found, by its place in `cores`.
+    Listed(usize),
+    /// "Other core file…", in `core_other`.
+    Other,
+}
+
 pub(crate) struct NewProject {
     rom: String,
     dir: String,
     name: String,
-    /// The folder, the name and the core follow the ROM until they're chosen by hand.
-    dir_edited: bool,
+    /// The name follows the folder and the ROM until it's typed. (The folder follows
+    /// nothing: where a project goes is for the person to say.)
     name_edited: bool,
-    core_edited: bool,
     /// The cores in the folders dj looks in.
     cores: Vec<PathBuf>,
-    /// Which of `cores` is chosen; None is "Other core file…", in `core_other`.
-    core: Option<usize>,
+    core: Pick,
+    /// A core has been asked for and none is chosen: the menu was opened, or a ROM was
+    /// chosen that dj found no core for. Until then a form with no core says nothing of it.
+    core_asked: bool,
     core_other: String,
     symbols: String,
     segment: bool,
     /// Copy the ROM into the project's folder, as `rom_name`.
     copy_rom: bool,
+    /// The copy's name: `baseline` with the ROM's ending, until it's typed.
     rom_name: String,
+    rom_name_edited: bool,
+    /// Copy the symbol map into the project's folder, as `symbols_name`. Off: the project
+    /// reads the map where it is.
+    copy_symbols: bool,
+    /// The copy's name: `symbol` with the map's ending, until it's typed.
+    symbols_name: String,
+    symbols_name_edited: bool,
     gitignore: bool,
     /// What dj makes of the ROM in `rom`, and the ROM it was worked out for.
     suggestion: Option<(PathBuf, CoreSuggestion)>,
@@ -49,15 +69,18 @@ impl NewProject {
             rom: String::new(),
             dir: String::new(),
             name: String::new(),
-            dir_edited: false,
             name_edited: false,
-            core_edited: false,
-            core: if cores.is_empty() { None } else { Some(0) },
+            core: Pick::None,
+            core_asked: false,
             cores,
             core_other: String::new(),
             symbols: String::new(),
             copy_rom: false,
-            rom_name: t::NEW_COPY_ROM_NAME.into(),
+            rom_name: copy_name(None),
+            rom_name_edited: false,
+            copy_symbols: false,
+            symbols_name: symbols_copy_name(None),
+            symbols_name_edited: false,
             gitignore: true,
             segment: true,
             suggestion: None,
@@ -74,8 +97,9 @@ impl NewProject {
 
     fn core_path(&self) -> Option<PathBuf> {
         match self.core {
-            Some(i) => self.cores.get(i).cloned(),
-            None => typed(&self.core_other).map(|p| dj_core::libretro::library_path(&p)),
+            Pick::None => None,
+            Pick::Listed(i) => self.cores.get(i).cloned(),
+            Pick::Other => typed(&self.core_other).map(|p| dj_core::libretro::library_path(&p)),
         }
     }
 
@@ -86,29 +110,33 @@ impl NewProject {
             self.suggestion = None;
             return;
         };
-        if !self.dir_edited {
-            let beside = rom.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-            self.dir = beside.join(scaffold::PROJECT_SUBDIR).display().to_string();
-        }
         self.follow_name();
+        if !self.rom_name_edited {
+            self.rom_name = copy_name(Some(&rom));
+        }
         let suggestion = scaffold::suggest_core(&rom).ok();
-        if !self.core_edited {
-            if let Some(found) = suggestion.as_ref().and_then(|s| s.found.as_ref()) {
-                if let Some(i) = self.cores.iter().position(|c| c == found) {
-                    self.core = Some(i);
-                }
+        // A core that is chosen and there stays. Otherwise the ROM's core, when dj has it;
+        // when it doesn't, a core is now being asked for.
+        if !self.core_path().is_some_and(|c| c.is_file()) {
+            let found = suggestion.as_ref().and_then(|s| s.found.as_ref()).and_then(|f| self.cores.iter().position(|c| c == f));
+            match found {
+                Some(i) => self.core = Pick::Listed(i),
+                None => self.core_asked = true,
             }
         }
         self.suggestion = suggestion.map(|s| (rom, s));
     }
 
-    /// The name follows the folder and the ROM until it's typed.
+    /// The name follows the folder and the ROM until it's typed: the folder's name, or the
+    /// ROM's for a project in `.dj` or one with no folder yet.
     fn follow_name(&mut self) {
         if self.name_edited {
             return;
         }
-        if let (Some(dir), Some(rom)) = (typed(&self.dir), self.rom_path()) {
-            self.name = scaffold::default_name(&dir, &rom).unwrap_or_default();
+        let dir = typed(&self.dir).unwrap_or_else(|| PathBuf::from(scaffold::PROJECT_SUBDIR));
+        let rom = self.rom_path().unwrap_or_default();
+        if let Some(name) = scaffold::default_name(&dir, &rom) {
+            self.name = name;
         }
     }
 
@@ -149,6 +177,7 @@ impl NewProject {
         plan.config.name = self.name.trim().to_string();
         plan.segment = self.segment.then(|| FirstSegment { title: t::NEW_FIRST_SEGMENT_TITLE.into(), frames: 60 });
         plan.copy_rom = self.copy_rom.then(|| self.rom_name.trim().to_string());
+        plan.symbols_place = if self.copy_symbols { SymbolsPlace::Copy(self.symbols_name.trim().to_string()) } else { SymbolsPlace::InPlace };
         plan.gitignore = self.gitignore;
         let made = plan.write()?;
         Ok((dir, made.config))
@@ -169,21 +198,48 @@ impl NewProject {
         }
         if self.copy_rom {
             if let Err(e) = scaffold::rom_copy_path(&dir, &self.rom_name, &rom) {
-                let e = format!("{e:#}");
-                // A sentence, as the other reasons are.
-                let mut c = e.chars();
-                return Some(c.next().map(|f| f.to_uppercase().chain(c).collect::<String>() + ".").unwrap_or_default());
+                return Some(sentence(&format!("{e:#}")));
             }
         }
-        let Some(core) = self.core_path() else { return Some(t::NEW_CHOOSE_A_CORE.into()) };
+        // No core yet, and none asked for: Create waits, and the form says nothing.
+        let Some(core) = self.core_path() else { return Some(if self.core_asked { t::NEW_CHOOSE_A_CORE.to_string() } else { String::new() }) };
         if !core.is_file() {
             return Some(format!("There's no core at {}.", core.display()));
         }
         if let Some(s) = typed(&self.symbols).filter(|s| !s.is_file()) {
             return Some(format!("There's no symbol map at {}.", s.display()));
         }
+        if let (true, Some(map)) = (self.copy_symbols, typed(&self.symbols)) {
+            if let Err(e) = scaffold::symbols_copy_path(&dir, &self.symbols_name, &map) {
+                return Some(sentence(&format!("{e:#}")));
+            }
+            if self.copy_rom && self.symbols_name.trim().eq_ignore_ascii_case(self.rom_name.trim()) {
+                return Some(t::NEW_COPIES_SAME_NAME.into());
+            }
+        }
         None
     }
+}
+
+/// What the ROM's copy is called unless another name is typed: `baseline` with the ROM's
+/// own ending, which some cores tell the console or the cartridge from (`baseline.nes`),
+/// and `baseline.rom` for a ROM without one.
+fn copy_name(rom: Option<&Path>) -> String {
+    let ext = rom.and_then(|r| r.extension()).and_then(|e| e.to_str()).filter(|e| !e.is_empty()).unwrap_or(t::NEW_COPY_ROM_EXT);
+    format!("{}.{ext}", t::NEW_COPY_ROM_STEM)
+}
+
+/// What the symbol map's copy is called unless another name is typed: `symbol` with the
+/// map's own ending (`symbol.dbg`), and `symbol.map` for one without.
+fn symbols_copy_name(map: Option<&Path>) -> String {
+    let ext = map.and_then(|m| m.extension()).and_then(|e| e.to_str()).filter(|e| !e.is_empty()).unwrap_or(t::NEW_COPY_SYMBOLS_EXT);
+    format!("{}.{ext}", t::NEW_COPY_SYMBOLS_STEM)
+}
+
+/// An error's text as a sentence, as the form's other reasons are.
+fn sentence(e: &str) -> String {
+    let mut c = e.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect::<String>() + ".").unwrap_or_default()
 }
 
 /// A path typed or pasted into a field: nothing for an empty one.
@@ -237,8 +293,42 @@ impl App {
         let field = 330.0;
         egui::Window::new(t::NEW_PROJECT_TITLE).open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
             ui.set_width(480.0);
-            egui::Grid::new("new_project").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-                ui.label(t::NEW_ROM_FILE);
+            // Five sections, a line between each: every one a heading and a two-column
+            // table whose first column is the same width, so the fields line up.
+            let heading = |ui: &mut egui::Ui, text: &str| {
+                ui.label(RichText::new(text).small().weak());
+            };
+            let table = |name: &'static str| egui::Grid::new(name).num_columns(2).min_col_width(52.0).spacing([10.0, 6.0]);
+
+            heading(ui, t::NEW_SEC_PROJECT);
+            table("new_project_project").show(ui, |ui| {
+                ui.label(t::NEW_NAME);
+                if ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(field)).changed() {
+                    d.name_edited = true;
+                }
+                ui.end_row();
+
+                ui.label(t::NEW_FOLDER).on_hover_text(t::NEW_FOLDER_TIP);
+                ui.horizontal(|ui| {
+                    let mut changed = ui.add(egui::TextEdit::singleline(&mut d.dir).hint_text(t::NEW_FOLDER_HINT).desired_width(field)).on_hover_text(t::NEW_FOLDER_TIP).changed();
+                    if ui.button(t::NEW_BROWSE).on_hover_text(t::NEW_FOLDER_BROWSE_TIP).clicked() {
+                        if let Some(f) = rfd::FileDialog::new().set_title(t::NEW_CHOOSE_A_FOLDER).pick_folder() {
+                            d.dir = f.display().to_string();
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        d.failed = None;
+                        d.follow_name();
+                    }
+                });
+                ui.end_row();
+            });
+
+            ui.separator();
+            heading(ui, t::NEW_SEC_ROM);
+            table("new_project_rom").show(ui, |ui| {
+                ui.label(t::NEW_FILE);
                 ui.horizontal(|ui| {
                     let mut changed = ui.add(egui::TextEdit::singleline(&mut d.rom).hint_text(t::NEW_ROM_HINT).desired_width(field)).changed();
                     if ui.button(t::NEW_BROWSE).clicked() {
@@ -253,55 +343,46 @@ impl App {
                 });
                 ui.end_row();
 
-                ui.label(t::NEW_FOLDER).on_hover_text(t::NEW_FOLDER_TIP);
+                ui.label("");
                 ui.horizontal(|ui| {
-                    let mut changed = ui.add(egui::TextEdit::singleline(&mut d.dir).desired_width(field)).on_hover_text(t::NEW_FOLDER_TIP).changed();
-                    if ui.button(t::NEW_BROWSE).on_hover_text(t::NEW_FOLDER_BROWSE_TIP).clicked() {
-                        if let Some(f) = rfd::FileDialog::new().set_title(t::NEW_CHOOSE_A_FOLDER).pick_folder() {
-                            d.dir = f.display().to_string();
-                            changed = true;
-                        }
-                    }
-                    if changed {
-                        d.dir_edited = true;
+                    if ui.checkbox(&mut d.copy_rom, t::NEW_COPY_ROM).on_hover_text(t::NEW_COPY_ROM_TIP).changed() {
                         d.failed = None;
-                        d.follow_name();
+                    }
+                    if ui.add_enabled(d.copy_rom, egui::TextEdit::singleline(&mut d.rom_name).desired_width(130.0)).on_hover_text(t::NEW_COPY_ROM_NAME_TIP).on_disabled_hover_text(t::NEW_COPY_ROM_NAME_TIP).changed() {
+                        d.rom_name_edited = true;
                     }
                 });
                 ui.end_row();
+            });
 
-                ui.label(t::NEW_NAME);
-                if ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(field)).changed() {
-                    d.name_edited = true;
-                }
-                ui.end_row();
-
+            ui.separator();
+            heading(ui, t::NEW_SEC_CORE);
+            table("new_project_core_table").show(ui, |ui| {
                 ui.label(t::NEW_CORE);
                 ui.vertical(|ui| {
                     let suggestion = d.suggestion.as_ref().map(|(_, s)| s);
                     let shown = match d.core {
-                        Some(i) => d.cores.get(i).map(|c| core_label(c, suggestion)).unwrap_or_default(),
-                        None => t::NEW_OTHER_CORE.to_string(),
+                        Pick::None => RichText::new(t::NEW_NO_CORE).weak(),
+                        Pick::Listed(i) => RichText::new(d.cores.get(i).map(|c| core_label(c, suggestion)).unwrap_or_default()),
+                        Pick::Other => RichText::new(t::NEW_OTHER_CORE),
                     };
-                    let before = d.core;
-                    egui::ComboBox::from_id_salt("new_project_core").width(field).selected_text(shown).show_ui(ui, |ui| {
+                    let menu = egui::ComboBox::from_id_salt("new_project_core").width(field).selected_text(shown).show_ui(ui, |ui| {
+                        crate::widgets::no_gaps(ui);
                         for (i, c) in d.cores.iter().enumerate() {
-                            ui.selectable_value(&mut d.core, Some(i), core_label(c, suggestion)).on_hover_text(c.display().to_string());
+                            ui.selectable_value(&mut d.core, Pick::Listed(i), core_label(c, suggestion)).on_hover_text(c.display().to_string());
                         }
-                        ui.selectable_value(&mut d.core, None, t::NEW_OTHER_CORE);
+                        ui.selectable_value(&mut d.core, Pick::Other, t::NEW_OTHER_CORE);
                     });
-                    if d.core != before {
-                        d.core_edited = true;
+                    // Opening the menu is asking for a core: leaving it on none says so.
+                    if menu.response.clicked() {
+                        d.core_asked = true;
                     }
-                    if d.core.is_none() {
+                    if d.core == Pick::Other {
                         ui.horizontal(|ui| {
-                            if ui.add(egui::TextEdit::singleline(&mut d.core_other).hint_text(t::NEW_CORE_HINT).desired_width(field)).changed() {
-                                d.core_edited = true;
-                            }
+                            ui.add(egui::TextEdit::singleline(&mut d.core_other).hint_text(t::NEW_CORE_HINT).desired_width(field));
                             if ui.button(t::NEW_BROWSE).clicked() {
                                 if let Some(f) = rfd::FileDialog::new().set_title(t::NEW_CHOOSE_A_CORE).pick_file() {
                                     d.core_other = f.display().to_string();
-                                    d.core_edited = true;
                                 }
                             }
                         });
@@ -320,40 +401,48 @@ impl App {
                     }
                 });
                 ui.end_row();
+            });
 
-                ui.label(t::NEW_SYMBOL_MAP).on_hover_text(t::NEW_SYMBOL_MAP_TIP);
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut d.symbols).hint_text(t::NEW_SYMBOL_MAP_HINT).desired_width(field)).on_hover_text(t::NEW_SYMBOL_MAP_TIP);
-                        if ui.button(t::NEW_BROWSE).clicked() {
-                            if let Some(f) = rfd::FileDialog::new().set_title(t::NEW_SYMBOL_MAP).pick_file() {
-                                d.symbols = f.display().to_string();
-                            }
+            ui.separator();
+            heading(ui, t::NEW_SEC_SYMBOLS);
+            table("new_project_symbols").show(ui, |ui| {
+                ui.label(t::NEW_FILE).on_hover_text(t::NEW_SYMBOL_MAP_TIP);
+                ui.horizontal(|ui| {
+                    let mut changed = ui.add(egui::TextEdit::singleline(&mut d.symbols).hint_text(t::NEW_SYMBOL_MAP_HINT).desired_width(field)).on_hover_text(t::NEW_SYMBOL_MAP_TIP).changed();
+                    if ui.button(t::NEW_BROWSE).clicked() {
+                        if let Some(f) = rfd::FileDialog::new().set_title(t::NEW_SYMBOL_MAP).pick_file() {
+                            d.symbols = f.display().to_string();
+                            changed = true;
                         }
-                    });
-                    // What a map is for and which files are read, a line each.
-                    ui.label(RichText::new(t::NEW_SYMBOL_MAP_WHY).weak().small());
-                    ui.label(RichText::new(t::NEW_SYMBOL_MAP_FORMATS).weak().small());
+                    }
+                    // The copy's name follows the map until it's typed.
+                    if changed && !d.symbols_name_edited {
+                        d.symbols_name = symbols_copy_name(typed(&d.symbols).as_deref());
+                    }
                 });
                 ui.end_row();
 
                 ui.label("");
-                ui.checkbox(&mut d.segment, t::NEW_FIRST_SEGMENT).on_hover_text(t::NEW_FIRST_SEGMENT_TIP);
-                ui.end_row();
-
-                ui.label("");
+                let has_map = typed(&d.symbols).is_some();
                 ui.horizontal(|ui| {
-                    if ui.checkbox(&mut d.copy_rom, t::NEW_COPY_ROM).on_hover_text(t::NEW_COPY_ROM_TIP).changed() {
+                    if ui.add_enabled(has_map, egui::Checkbox::new(&mut d.copy_symbols, t::NEW_COPY_SYMBOLS)).on_hover_text(t::NEW_COPY_SYMBOLS_TIP).on_disabled_hover_text(t::NEW_COPY_SYMBOLS_TIP).changed() {
                         d.failed = None;
                     }
-                    ui.add_enabled(d.copy_rom, egui::TextEdit::singleline(&mut d.rom_name).desired_width(130.0)).on_hover_text(t::NEW_COPY_ROM_NAME_TIP).on_disabled_hover_text(t::NEW_COPY_ROM_NAME_TIP);
+                    if ui.add_enabled(has_map && d.copy_symbols, egui::TextEdit::singleline(&mut d.symbols_name).desired_width(130.0)).on_hover_text(t::NEW_COPY_SYMBOLS_NAME_TIP).on_disabled_hover_text(t::NEW_COPY_SYMBOLS_NAME_TIP).changed() {
+                        d.symbols_name_edited = true;
+                    }
                 });
                 ui.end_row();
 
                 ui.label("");
-                ui.checkbox(&mut d.gitignore, t::NEW_GITIGNORE).on_hover_text(t::NEW_GITIGNORE_TIP);
+                ui.label(RichText::new(t::NEW_SYMBOL_MAP_LATER).weak().small()).on_hover_text(t::NEW_SYMBOL_MAP_TIP);
                 ui.end_row();
             });
+
+            ui.separator();
+            heading(ui, t::NEW_SEC_OPTIONS);
+            ui.checkbox(&mut d.gitignore, t::NEW_GITIGNORE).on_hover_text(t::NEW_GITIGNORE_TIP);
+            ui.checkbox(&mut d.segment, t::NEW_FIRST_SEGMENT).on_hover_text(t::NEW_FIRST_SEGMENT_TIP);
 
             ui.add_space(6.0);
             ui.separator();
@@ -441,8 +530,9 @@ fn plan_summary(ui: &mut egui::Ui, plan: &InitPlan) {
         row(t::NEW_ROW_HASHES, c.hash.regions.join(", "));
         row(t::NEW_ROW_SNAPSHOTS, c.cache.as_ref().and_then(|c| c.preset.clone()).map_or_else(|| t::NEW_DEFAULT_PRESET.to_string(), |p| format!("{p} preset")));
         row(t::NEW_ROW_CONTROLLER, plan.controllers.text());
-        for s in &c.symbols {
-            row(t::NEW_ROW_SYMBOLS, format!("{} ({})", s.file, s.format));
+        // By its own name: where the project will read it from is the form's to say.
+        if let (Some(s), Some(map)) = (c.symbols.first(), &plan.symbols) {
+            row(t::NEW_ROW_SYMBOLS, format!("{} ({})", map.file_name().unwrap_or_default().to_string_lossy(), s.format));
         }
     });
     for n in &plan.notes {
@@ -453,6 +543,18 @@ fn plan_summary(ui: &mut egui::Ui, plan: &InitPlan) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_copy_keeps_the_roms_ending() {
+        assert_eq!(copy_name(Some(Path::new("roms/My Game.NES"))), "baseline.NES");
+        assert_eq!(copy_name(Some(Path::new("game.tar.sfc"))), "baseline.sfc");
+        assert_eq!(copy_name(Some(Path::new("game"))), "baseline.rom");
+        assert_eq!(copy_name(None), "baseline.rom");
+        assert_eq!(symbols_copy_name(Some(Path::new("build/game.dbg"))), "symbol.dbg");
+        assert_eq!(symbols_copy_name(Some(Path::new("symbol_addrs.txt"))), "symbol.txt");
+        assert_eq!(symbols_copy_name(None), "symbol.map");
+        assert_eq!(sentence("the copy needs a name"), "The copy needs a name.");
+    }
     use dj_core::project::Project;
 
     mod cc {
@@ -480,6 +582,8 @@ mod tests {
         std::env::set_var(dj_core::platform::CORES_ENV, tmp.join("cores"));
         let mut d = NewProject::new();
         assert!(d.cores.contains(&core));
+        // Nothing chosen: no core either, and nothing said of it.
+        assert_eq!((d.core, d.core_asked), (Pick::None, false));
         assert_eq!(d.problem().as_deref(), Some(t::NEW_CHOOSE_THE_ROM));
         assert_eq!(d.to_check(), None);
 
@@ -488,13 +592,18 @@ mod tests {
         d.rom_changed();
         assert!(d.problem().unwrap().contains("no file at"));
 
-        // The ROM: .dj beside it, named after it, with the console's core chosen.
+        // The ROM: the project is named after it and the console's core is chosen. The
+        // folder is the person's to choose.
         d.rom = rom.display().to_string();
         d.rom_changed();
-        assert_eq!(PathBuf::from(&d.dir), tmp.join("roms").join(".dj"));
-        assert_eq!(d.name, "My Game");
+        assert_eq!((d.dir.as_str(), d.name.as_str()), ("", "My Game"));
         assert_eq!(d.core_path(), Some(core.clone()));
+        assert!(!d.core_asked);
         assert_eq!(core_label(&core, d.suggestion.as_ref().map(|(_, s)| s)), "Mesen (suggested for NES)");
+        assert_eq!(d.problem().as_deref(), Some(t::NEW_CHOOSE_A_FOLDER));
+        d.dir = tmp.join("roms").join(".dj").display().to_string();
+        d.follow_name();
+        assert_eq!(d.name, "My Game");
         assert_eq!(d.problem(), None);
         let key = d.to_check().unwrap();
         assert_eq!(key, (rom.clone(), core.clone(), None));
@@ -503,7 +612,6 @@ mod tests {
 
         // A folder of its own names the project, until a name is typed.
         d.dir = tmp.join("port").display().to_string();
-        d.dir_edited = true;
         d.follow_name();
         assert_eq!(d.name, "port");
         d.name = "A Port".into();
@@ -540,6 +648,23 @@ mod tests {
         d.rom_changed();
         assert!(d.make().is_err());
         assert!(!tmp.join("second").exists());
+
+        // A ROM dj has no core for: a core is now asked for, and the form says so.
+        let mut e = NewProject::new();
+        let odd = tmp.join("roms").join("odd.bin");
+        std::fs::write(&odd, b"something else").unwrap();
+        e.rom = odd.display().to_string();
+        e.rom_changed();
+        assert_eq!((e.core, e.core_asked), (Pick::None, true));
+        e.dir = tmp.join("third").display().to_string();
+        e.follow_name();
+        assert_eq!((e.name.as_str(), e.problem().as_deref()), ("third", Some(t::NEW_CHOOSE_A_CORE)));
+        // A core chosen by hand, and there, stays when the ROM changes.
+        let mine = e.cores.iter().position(|c| *c == core).unwrap();
+        e.core = Pick::Listed(mine);
+        e.rom = rom.display().to_string();
+        e.rom_changed();
+        assert_eq!((e.core, e.problem()), (Pick::Listed(mine), None));
 
         std::env::remove_var(dj_core::platform::CORES_ENV);
         let _ = std::fs::remove_dir_all(&tmp);

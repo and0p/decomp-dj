@@ -27,7 +27,7 @@ pub fn control_key(id: u32, port: u32) -> InputKey {
 }
 
 /// The inverse of `control_key`, whatever the port.
-fn control_id(key: InputKey) -> Option<u32> {
+pub fn control_id(key: InputKey) -> Option<u32> {
     match direction_of(key) {
         Some((axis, positive)) => Some(16 + axis.index * 4 + axis.id * 2 + positive as u32),
         None => (key.device == DEVICE_JOYPAD && key.index == 0 && key.id < 16).then_some(key.id),
@@ -217,7 +217,7 @@ impl MappingDialog {
         MappingDialog { draft: b.clone(), waiting: None }
     }
 
-    fn get(&self, s: Slot) -> Option<Key> {
+    pub fn get(&self, s: Slot) -> Option<Key> {
         match s {
             Slot::Button(b) => self.draft.buttons.get(&b).copied(),
             Slot::Commit => self.draft.commit,

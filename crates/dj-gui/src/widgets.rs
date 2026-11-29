@@ -33,6 +33,15 @@ pub(crate) fn col_title(col: Option<&Project>, id: &str) -> String {
     col.and_then(|c| c.segments.get(id)).map_or(String::new(), |r| r.title().to_string())
 }
 
+/// For a dropdown's list: its rows touch, with the room that was between them inside each,
+/// so every point of the list chooses a row. (A click between two rows chose nothing and
+/// closed the list.)
+pub(crate) fn no_gaps(ui: &mut egui::Ui) {
+    let spacing = ui.spacing_mut();
+    spacing.button_padding.y += spacing.item_spacing.y / 2.0;
+    spacing.item_spacing.y = 0.0;
+}
+
 pub(crate) fn status_dot(ui: &mut egui::Ui, s: Status) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
     ui.painter().circle_filled(rect.center(), 4.0, status_color(s));

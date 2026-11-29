@@ -20,6 +20,7 @@ serde_json.workspace = true
 sha1 = "0.10"
 sha2 = "0.10"
 toml.workspace = true
+toml_edit = "0.22"
 uuid.workspace = true
 zip = { version = "2", default-features = false, features = ["deflate"] }
 zstd = "0.13"

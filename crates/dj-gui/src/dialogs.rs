@@ -13,6 +13,7 @@ impl App {
             self.recovery_window(ctx);
         }
         self.new_project_window(ctx);
+        self.settings_window(ctx);
         self.discard_window(ctx);
         self.save_window(ctx);
         self.duplicate_window(ctx);
@@ -395,6 +396,7 @@ impl App {
                         ui.label(t::START_SAVE);
                         ui.horizontal(|ui| {
                             egui::ComboBox::from_id_salt("start_blob").width(300.0).selected_text(shown).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, |ui| {
+                                crate::widgets::no_gaps(ui);
                                 if blobs.len() > 5 {
                                     ui.add(egui::TextEdit::singleline(&mut snap.filter).hint_text(t::TYPE_TO_NARROW).desired_width(280.0));
                                 }

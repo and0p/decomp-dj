@@ -231,7 +231,7 @@ The form has five sections:
 | Core | Core | The cores in the folders dj looks in (`$DJ_CORES`, `cores/` next to the program, `build/cores/`), the one for the ROM's console marked as suggested, and **Other core file…** | None selected |
 | Symbol map (optional) | File | The project reads it where it is, by its path from the project's folder (`../build/game.dbg`), so a map your build writes again is followed. One can be added later in Project settings | none |
 | | Copy it into the project's folder, as | Copies the symbol map into the folder under the name beside it, and the project reads the copy. The name starts as `symbol` with the map's own ending (`symbol.dbg`); the format is recorded in the project, so the name needn't say it | off |
-| Options | Add a .gitignore | Puts `.local/`, and the ROM when it is in the project's folder, in the folder's `.gitignore`. Lines are added to one that is there, never taken away. Off: dj writes no `.gitignore` | on |
+| Options | Add a .gitignore to the project folder | Puts `.local/`, and the ROM when it is in the project's folder, in the folder's `.gitignore`. If the folder already has one, the lines are added to it. Off: dj writes no `.gitignore` | on |
 | | Make a first segment | A root segment of 60 frames from power-on, to record into | on |
 
 Choosing a ROM selects the core for its console whenever no usable core is selected; a core you chose yourself stays. With no core selected the form says nothing about it, and **Create project** just waits, until you open the core menu or choose a ROM that dj finds no core for.

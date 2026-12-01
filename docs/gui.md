@@ -269,9 +269,9 @@ Once the ROM and the core are chosen, dj-gui loads the core with the ROM and sho
 
 | Part | What it does |
 | --- | --- |
-| Project column | The setting's value in `config.toml`, which everyone on the project shares. Empty shows "not set" |
-| This machine column | The value in `.local/local.toml`, which wins on this machine. It shows "inherit" until it is given a value of its own; emptying it goes back to inheriting |
-| Local | Near the end: the settings that are this machine's own, under the headings App, Recording and Agents. They have no Project column, and an empty cell says "default". (If `config.toml` does set one of them, the column shows under that heading.) |
+| Project column | The setting's value in `config.toml`, which everyone on the project shares. An empty cell names the value that holds, "default (small)", or says "not set" where there is no one default (a path, a name) |
+| This machine column | The value in `.local/local.toml`, which wins on this machine. It shows "inherit" until it is given a value of its own (what it inherits is in the Project cell beside it); emptying it goes back to inheriting |
+| Local | Near the end: the settings that are this machine's own, under the headings App, Recording and Agents. They have no Project column, and an empty cell names the default: "default (off)". (If `config.toml` does set one of them, the column shows under that heading.) |
 | A dot on a cell | The cell is changed and not saved. Hover for what the file has; click to put it back. The section's name carries the same mark with a count |
 | "pinned" beside a setting | Pinned: every segment's hashes were recorded with it (the ROM's hash, the core's build, what is hashed, the tick). Its mark is the warning colour, and the window says how many changes turn every segment dirty |
 | `#` beside a cell | The setting's comment in that file: the `#` lines directly above it. Bold when there is one (hover to read it); click to edit it under the table. A setting the file doesn't have can't carry one |
@@ -304,7 +304,7 @@ A list is saved entry by entry: an entry that didn't change stays as written, an
 
 | Part | What it does |
 | --- | --- |
-| Project / This machine | The option's value in each file. Each is a menu of the values the core takes. An empty Project cell says "core's default"; an empty This machine cell says "inherit" |
+| Project / This machine | The option's value in each file. Each is a menu of the values the core takes. An empty Project cell names the core's default, "core's default (enabled)"; an empty This machine cell says "inherit" |
 | A dot before the name | The option isn't at the core's default. Hover the name for the default |
 | A greyed name | The files set the option, but this core doesn't read it |
 | `#` | The option's comment, as for any setting |

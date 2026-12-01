@@ -367,6 +367,44 @@ fn fits(kind: Kind, v: &toml::Value) -> bool {
     }
 }
 
+/// What a setting is when no file sets it, as its cell would show it. None: there is no one
+/// value to name (a path, a name, a list that starts empty).
+fn default_of(path: &[&str]) -> Option<&'static str> {
+    Some(match path {
+        ["rom", "shareable"] => t::SET_OFF,
+        ["cache", "preset"] => "small",
+        ["cache", "page_kb"] | ["cache", "diff_every"] | ["cache", "previews"] => t::SET_FROM_PRESET,
+        ["cache", "diff_at_markers"] => t::SET_ON,
+        ["cache", "preview_at"] => "start, marker",
+        ["cache", "budget_gb"] => t::SET_NONE,
+        ["database"] => t::SET_ON,
+        ["max_memory_mb"] => "512",
+        ["gui", "hide_snapshot_warning"] | ["gui", "light_playback"] => t::SET_OFF,
+        ["record", "frame_by_frame"] | ["record", "rewind_clears"] | ["record", "extend"] => t::SET_OFF,
+        ["record", "overwrite"] => t::SET_ON,
+        ["record", "port"] => "0",
+        ["mcp", "allow"] => "draft",
+        ["mcp", "gui"] => t::SET_OFF,
+        // A comparison core's keys.
+        ["compare", "sync"] => "events",
+        ["compare", "preroll"] => "0",
+        ["compare", "content"] => "true",
+        _ => return None,
+    })
+}
+
+/// What an empty cell says, with the value that holds while it is empty: the default. This
+/// machine's cell beside a project's says only that it inherits: what it inherits is in
+/// that cell, one over. `project_too`: the setting has a project cell at all.
+fn unset_label(side: Side, project_too: bool, default: Option<&str>) -> String {
+    let with = |word: &str, value: Option<&str>| value.map_or_else(|| word.to_string(), |v| format!("{word} ({v})"));
+    match (side, project_too) {
+        (Side::Local, true) => t::SET_INHERIT.to_string(),
+        (Side::Project, _) if default.is_none() => t::SET_NOT_SET.to_string(),
+        _ => with(t::SET_DEFAULT, default),
+    }
+}
+
 /// A whole number as it is typed: decimal, or hex with `0x`.
 fn whole(typed: &str) -> Option<i64> {
     match typed.strip_prefix("0x").or_else(|| typed.strip_prefix("0X")) {
@@ -1102,7 +1140,6 @@ fn section_ui(ui: &mut egui::Ui, d: &mut Settings, section: usize) {
     let rows = || DEFS.iter().enumerate().filter(|(_, def)| def.section == section);
     let project_too = !LOCAL_ONLY.contains(&section) || rows().any(|(i, _)| d.cells[i][0].orig.is_some());
     let sides: &[Side] = if project_too { &[Side::Project, Side::Local] } else { &[Side::Local] };
-    let unset = |side: Side| if project_too { side.unset() } else { t::SET_DEFAULT };
     #[allow(non_snake_case)]
     let CELL = cell_width(ui);
     file_heads(ui, sides, CELL);
@@ -1118,7 +1155,8 @@ fn section_ui(ui: &mut egui::Ui, d: &mut Settings, section: usize) {
         ui.horizontal(|ui| {
             for &side in sides {
                 let cell = &mut d.cells[i][side as usize];
-                cell_ui(ui, def.kind, def.locked, (0, i, 0), side, unset(side), CELL, cell);
+                let unset = unset_label(side, project_too, default_of(def.path));
+                cell_ui(ui, def.kind, def.locked, (0, i, 0), side, &unset, CELL, cell);
                 let has_value = matches!(cell.now(def.kind), Ok(Some(_)));
                 let mark = comment_mark(ui, &cell.comment, cell.comment_changed(), has_value, t::SET_COMMENT_TIP, t::SET_COMMENT_NEEDS_VALUE);
                 if mark.clicked() {
@@ -1286,9 +1324,9 @@ fn options_ui(ui: &mut egui::Ui, d: &mut Settings, query: &str) {
         });
         ui.horizontal(|ui| {
             for side in [Side::Project, Side::Local] {
+                let unset = option_unset_label(side, true, row.default.as_deref());
                 let cell = &mut row.cells[side as usize];
-                let unset = if side == Side::Project { t::SET_CORE_DEFAULT } else { t::SET_INHERIT };
-                cell_ui_with(ui, kind, true, (100, i, 0), side, unset, CELL, cell, &row.values);
+                cell_ui_with(ui, kind, true, (100, i, 0), side, &unset, CELL, cell, &row.values);
                 let has_value = matches!(cell.now(kind), Ok(Some(_)));
                 let mark = comment_mark(ui, &cell.comment, cell.comment_changed(), has_value, t::SET_COMMENT_TIP, t::SET_COMMENT_NEEDS_VALUE);
                 if mark.clicked() {
@@ -1544,6 +1582,15 @@ fn ports_ui(ui: &mut egui::Ui, rows: &mut Vec<Row>, side: Side, li: usize, core:
     }
 }
 
+/// `unset_label` for a core's option: the default is the core's own.
+fn option_unset_label(side: Side, shared: bool, default: Option<&str>) -> String {
+    let with = |word: &str, value: Option<&str>| value.map_or_else(|| word.to_string(), |v| format!("{word} ({v})"));
+    match side {
+        Side::Local if shared => t::SET_INHERIT.to_string(),
+        _ => with(t::SET_CORE_DEFAULT, default),
+    }
+}
+
 /// The value an options cell (`Kind::Map`, chips of `NAME=value`) has for an option.
 fn chip_get(cell: &Cell, name: &str) -> Option<String> {
     cell.value.as_ref()?.as_array()?.iter().filter_map(|x| x.as_str()?.split_once('=')).find(|(n, _)| n.trim() == name).map(|(_, v)| v.trim().to_string())
@@ -1584,11 +1631,8 @@ fn compare_options_ui(ui: &mut egui::Ui, i: usize, shared: bool, cells: &mut [Ce
                 let orig = cells[side as usize].orig.as_ref().and_then(|t| t.get(name)).cloned();
                 let mut one = Cell { value: chip_get(&cells[side as usize], name).map(toml::Value::String), orig, ..Cell::default() };
                 let was = one.value.clone();
-                let unset = match side {
-                    Side::Project => t::SET_CORE_DEFAULT,
-                    Side::Local if shared => side.unset(),
-                    Side::Local => t::SET_CORE_DEFAULT,
-                };
+                let unset = option_unset_label(side, shared, known.map(|(d, _)| d.as_str()));
+                let unset = unset.as_str();
                 let values = known.map(|(_, v)| v.as_slice()).unwrap_or_default();
                 let kind = if values.is_empty() { Kind::Text } else { Kind::Choice(&[]) };
                 if kind == Kind::Text {
@@ -1640,8 +1684,10 @@ fn compare_ui(ui: &mut egui::Ui, d: &mut Settings) {
                 }
                 ui.horizontal(|ui| {
                     for side in [Side::Project, Side::Local] {
-                        // An entry of this machine's alone has nothing in the project.
-                        ui.add_enabled_ui(shared || side == Side::Local, |ui| cell_ui(ui, *kind, false, (200 + i, c, 0), side, if shared { side.unset() } else { t::SET_NOT_SET }, CELL, &mut cells[side as usize]));
+                        // An entry of this machine's alone has nothing in the project: its
+                        // empty cells are the defaults.
+                        let unset = unset_label(if shared { side } else { Side::Project }, true, default_of(&["compare", key]));
+                        ui.add_enabled_ui(shared || side == Side::Local, |ui| cell_ui(ui, *kind, false, (200 + i, c, 0), side, &unset, CELL, &mut cells[side as usize]));
                         // The room a comment mark has in the other sections.
                         ui.add_space(18.0);
                     }
@@ -1819,6 +1865,26 @@ mod tests {
 
     fn row(path: &[&str]) -> usize {
         DEFS.iter().position(|d| d.path == path).unwrap()
+    }
+
+    #[test]
+    fn empty_cells_name_the_value_that_holds() {
+        // This machine's own settings: the default.
+        assert_eq!(unset_label(Side::Local, false, default_of(&["record", "overwrite"])), "default (on)");
+        assert_eq!(unset_label(Side::Local, false, None), "default");
+        // A project's cell: the default, or that nothing sets it.
+        assert_eq!(unset_label(Side::Project, true, default_of(&["cache", "preset"])), "default (small)");
+        assert_eq!(unset_label(Side::Project, true, default_of(&["rom", "file"])), "not set");
+        // This machine's cell beside it: what it inherits is in that cell.
+        assert_eq!(unset_label(Side::Local, true, default_of(&["rom", "shareable"])), "inherit");
+        // A core's option.
+        assert_eq!(option_unset_label(Side::Project, true, Some("enabled")), "core's default (enabled)");
+        assert_eq!(option_unset_label(Side::Local, true, Some("enabled")), "inherit");
+        assert_eq!(option_unset_label(Side::Local, false, None), "core's default");
+        // Every boolean and choice has a default to name.
+        for d in DEFS.iter().filter(|d| matches!(d.kind, Kind::Bool | Kind::Choice(_))) {
+            assert!(default_of(d.path).is_some(), "{:?}", d.path);
+        }
     }
 
     #[test]

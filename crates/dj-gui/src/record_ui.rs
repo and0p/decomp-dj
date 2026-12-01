@@ -175,15 +175,40 @@ impl App {
         if ctx.egui_wants_keyboard_input() || self.dlg.mapping.is_some() || self.dlg.settings.is_some() {
             self.rec.hold = None;
             self.rec.resume = false;
+            self.rec.play_hold = None;
             return;
         }
         // A focused button would take Space or Enter as a click.
         if let Some(id) = ctx.memory(|m| m.focused()) {
             ctx.memory_mut(|m| m.surrender_focus(id));
         }
-        // In real time the commit key plays and pauses (elsewhere); rewind steps back here
-        // in both modes.
+        // In real time a tap of the commit key (or Play / pause's) plays and pauses
+        // (App::shortcuts); holding one plays until it is let go. Rewind steps back here in
+        // both modes.
         let fbf = self.rec.cfg.frame_by_frame;
+        if !fbf {
+            let keys = self.rec.keymap.play_keys();
+            let down = ctx.input(|i| keys.iter().any(|k| i.key_down(*k)));
+            match (down, &mut self.rec.play_hold) {
+                (true, None) => self.rec.play_hold = Some(0.0),
+                (true, Some(held)) => {
+                    *held += dt;
+                    if *held >= REC_HOLD_DELAY && !self.playing {
+                        self.playing = true;
+                    }
+                    ctx.request_repaint();
+                }
+                (false, Some(held)) => {
+                    if *held >= REC_HOLD_DELAY {
+                        self.playing = false;
+                    }
+                    self.rec.play_hold = None;
+                }
+                (false, None) => {}
+            }
+        } else {
+            self.rec.play_hold = None;
+        }
         let (commit, rewind, shift) = ctx.input(|i| (fbf && self.rec.keymap.commit.is_some_and(|k| i.key_down(k)), self.rec.keymap.rewind.is_some_and(|k| i.key_down(k)), i.modifiers.shift));
         let which = if commit { Some(true) } else if rewind { Some(false) } else { None };
         let Some(c) = which else {

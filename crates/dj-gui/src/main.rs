@@ -28,6 +28,7 @@ mod dialogs;
 mod edit;
 mod jobs;
 mod keys;
+mod lines;
 mod menu;
 mod new_project;
 mod settings;
@@ -221,7 +222,9 @@ struct Dialogs {
     join: Option<(String, bool, String)>,
     /// Join chain, waiting on its confirmation: (top segment id, leave markers).
     chain: Option<(String, bool)>,
-    frame: Option<FrameDialog>,
+    frame: Option<lines::FrameDialog>,
+    /// The event editor (Add event, a click on an event).
+    event: Option<lines::EventEditor>,
     /// File > Keyboard mapping…
     mapping: Option<keys::KeymapEditor>,
     /// A comparison core that failed to load: the message for its dialog.
@@ -244,6 +247,7 @@ impl Default for Dialogs {
             join: None,
             chain: None,
             frame: None,
+            event: None,
             mapping: None,
             compare: None,
         }
@@ -442,6 +446,9 @@ struct RecState {
     /// Real-time recording: playback was running when rewind was pressed, so it carries on
     /// forward when rewind is let go.
     resume: bool,
+    /// Real-time recording: seconds a play key (`Keymap::play_keys`) has been held. Past
+    /// `REC_HOLD_DELAY` it plays until let go.
+    play_hold: Option<f64>,
 }
 
 impl Default for RecState {
@@ -454,6 +461,7 @@ impl Default for RecState {
             live: false,
             hold: None,
             resume: false,
+            play_hold: None,
         }
     }
 }
@@ -791,15 +799,6 @@ impl StartFile {
     }
 }
 
-struct FrameDialog {
-    frame: u64,
-    /// (line number, command text) for the non-input lines on this frame.
-    rows: Vec<(usize, String)>,
-    new_text: String,
-    /// Put the keyboard focus in the new-line field on the next draw.
-    focus: bool,
-}
-
 impl Default for App {
     fn default() -> Self {
         App {
@@ -1020,7 +1019,15 @@ impl eframe::App for App {
             }
             Some(roll::Action::Edit { edits, from }) => self.apply_edit(t::EDIT_NOTES, edits, from),
             Some(roll::Action::EditAxes { edits, from }) => self.apply_axis_edit(edits, from),
-            Some(roll::Action::OpenFrame(f)) => self.open_frame_dialog(f, ""),
+            Some(roll::Action::OpenFrame(f)) => self.open_frame_dialog(f),
+            Some(roll::Action::EditEvent { line, frame, at }) => self.open_event_editor(frame, Some(line), Some(at)),
+            Some(roll::Action::MoveLine { line, to }) => {
+                if let Err(e) = self.line_edit(lines::LineEdit::Move(line, to)).map(|_| ()) {
+                    if !e.is_empty() {
+                        self.error(e);
+                    }
+                }
+            }
             None => {}
         }
     }

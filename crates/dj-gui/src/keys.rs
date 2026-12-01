@@ -24,6 +24,7 @@ pub enum Action {
     GoToStart,
     GoToEnd,
     AddEvent,
+    AddWrite,
     Rename,
     Save,
     Undo,
@@ -54,7 +55,7 @@ pub enum When {
 
 impl Action {
     /// In the order the Shortcuts page lists them.
-    pub const ALL: [Action; 19] = [
+    pub const ALL: [Action; 20] = [
         Action::PlayPause,
         Action::StepForward,
         Action::StepBack,
@@ -68,6 +69,7 @@ impl Action {
         Action::Paste,
         Action::SelectAll,
         Action::AddEvent,
+        Action::AddWrite,
         Action::Rename,
         Action::DeletePresses,
         Action::ClearSelection,
@@ -85,6 +87,7 @@ impl Action {
             Action::GoToStart => "go_to_start",
             Action::GoToEnd => "go_to_end",
             Action::AddEvent => "add_event",
+            Action::AddWrite => "add_write",
             Action::Rename => "rename",
             Action::Save => "save",
             Action::Undo => "undo",
@@ -114,6 +117,7 @@ impl Action {
             Action::GoToStart => t::KEY_GO_TO_START,
             Action::GoToEnd => t::KEY_GO_TO_END,
             Action::AddEvent => t::KEY_ADD_EVENT,
+            Action::AddWrite => t::KEY_ADD_WRITE,
             Action::Rename => t::KEY_RENAME,
             Action::Save => t::KEY_SAVE,
             Action::Undo => t::KEY_UNDO,
@@ -139,6 +143,12 @@ impl Action {
         }
     }
 
+    /// Whether holding its key repeats it (stepping, moving presses, undo). Others act once
+    /// per press: a held Space mustn't flick between play and pause.
+    pub fn repeats(self) -> bool {
+        matches!(self, Action::StepForward | Action::StepBack | Action::MovePressesUp | Action::MovePressesDown | Action::Undo | Action::Redo)
+    }
+
     /// The piano roll's own actions: they act on its selection, and are live only with one.
     pub fn is_roll(self) -> bool {
         matches!(self, Action::DeletePresses | Action::ClearSelection | Action::MovePressesUp | Action::MovePressesDown)
@@ -155,6 +165,7 @@ impl Action {
             Action::GoToStart => vec![k(none, Key::Home)],
             Action::GoToEnd => vec![k(none, Key::End)],
             Action::AddEvent => vec![k(none, Key::E)],
+            Action::AddWrite => vec![],
             Action::Rename => vec![k(none, Key::Enter), k(none, Key::F2)],
             Action::Save => vec![k(cmd, Key::S)],
             Action::Undo => vec![k(cmd, Key::Z)],
@@ -305,9 +316,20 @@ impl Keymap {
         self.buttons.keys().filter_map(|b| direction_of(control_key(*b, 0))).map(|(a, _)| (a.index, a.id)).collect()
     }
 
-    /// True when `k` plays the game while recording: a button's key, commit or rewind.
-    pub fn plays(&self, k: Key) -> bool {
-        self.buttons.values().any(|b| *b == k) || self.commit == Some(k) || self.rewind == Some(k)
+    /// True when `k` plays the game while recording in `mode`: a button's key, rewind, and
+    /// commit frame by frame (in real time the commit key plays and pauses instead).
+    pub fn plays(&self, k: Key, mode: Mode) -> bool {
+        self.buttons.values().any(|b| *b == k) || self.rewind == Some(k) || (mode.frame_by_frame && self.commit == Some(k))
+    }
+
+    /// The keys that play and pause while recording in real time: the commit key and Play /
+    /// pause's own keys without Ctrl/Cmd or Alt, unless they play the game. Holding one plays
+    /// (`App::record_keys`).
+    pub fn play_keys(&self) -> Vec<Key> {
+        let real_time = Mode { recording: true, frame_by_frame: false };
+        let mut keys: Vec<Key> = self.shortcuts.get(&Action::PlayPause).into_iter().flatten().filter(|s| is_plain(s)).map(|s| s.logical_key).chain(self.commit).filter(|k| !self.plays(*k, real_time)).collect();
+        keys.dedup();
+        keys
     }
 
     /// The action's first shortcut, as the platform shows it (for menus); empty for none.
@@ -326,7 +348,9 @@ impl Keymap {
     /// A shortcut of an action live while recording that recording takes for the game
     /// instead (a key without Ctrl/Cmd or Alt that plays an input).
     pub fn shadowed(&self, a: Action, s: &KeyboardShortcut) -> bool {
-        a.when() != When::NotRecording && is_plain(s) && self.plays(s.logical_key)
+        // Play / pause is live only in real time; the others frame by frame too.
+        let mode = Mode { recording: true, frame_by_frame: a.when() != When::NotFrameByFrame };
+        a.when() != When::NotRecording && is_plain(s) && self.plays(s.logical_key, mode)
     }
 }
 
@@ -362,13 +386,27 @@ pub fn pressed(i: &mut egui::InputState, map: &Keymap, mode: Mode, available: im
     let mut tries: Vec<(Action, KeyboardShortcut)> = live
         .iter()
         .flat_map(|a| map.shortcuts.get(a).into_iter().flatten().map(move |s| (*a, *s)))
-        .filter(|(_, s)| !(mode.recording && is_plain(s) && map.plays(s.logical_key)))
+        .filter(|(_, s)| !(mode.recording && is_plain(s) && map.plays(s.logical_key, mode)))
         .collect();
+    // Recording in real time, the commit key plays and pauses too.
+    if mode.recording && !mode.frame_by_frame && live.contains(&Action::PlayPause) {
+        tries.extend(map.play_keys().into_iter().map(|k| (Action::PlayPause, KeyboardShortcut::new(Modifiers::NONE, k))));
+    }
     let weight = |m: Modifiers| m.command as u8 + m.alt as u8 + m.shift as u8;
     tries.sort_by_key(|(_, s)| std::cmp::Reverse(weight(s.modifiers)));
     let mut out = BTreeSet::new();
     for (a, s) in tries {
-        if i.consume_shortcut(&s) {
+        // Every press of the key is taken, so nothing else acts on it; a held key's repeats
+        // only count for an action that repeats.
+        let mut fire = false;
+        i.events.retain(|e| match e {
+            egui::Event::Key { key, pressed: true, repeat, modifiers, .. } if *key == s.logical_key && modifiers.matches_logically(s.modifiers) => {
+                fire |= !*repeat || a.repeats();
+                false
+            }
+            _ => true,
+        });
+        if fire {
             out.insert(a);
         }
     }
@@ -776,11 +814,29 @@ mod tests {
         assert_eq!(fired(press(Key::Escape, Modifiers::NONE), &map, normal), [Action::ClearSelection].into());
         assert_eq!(fired(press(Key::Space, Modifiers::NONE), &map, normal), [Action::PlayPause].into());
         assert_eq!(fired(press(Key::Space, Modifiers::NONE), &map, fbf), [].into());
-        // Space is the commit key, so in real time recording it is the game's.
-        assert_eq!(fired(press(Key::Space, Modifiers::NONE), &map, rec), [].into());
-        let mut no_commit = map.clone();
-        no_commit.commit = None;
-        assert_eq!(fired(press(Key::Space, Modifiers::NONE), &no_commit, rec), [Action::PlayPause].into());
+        // Recording in real time, Space plays and pauses: the commit key is only the game's
+        // frame by frame. A key that plays a button is the game's.
+        assert_eq!(fired(press(Key::Space, Modifiers::NONE), &map, rec), [Action::PlayPause].into());
+        let mut space_jumps = map.clone();
+        space_jumps.buttons.insert(0, Key::Space);
+        assert_eq!(fired(press(Key::Space, Modifiers::NONE), &space_jumps, rec), [].into());
+        // Another commit key plays and pauses in real time too.
+        let mut enter_commits = map.clone();
+        enter_commits.commit = Some(Key::Enter);
+        assert_eq!(fired(press(Key::Enter, Modifiers::NONE), &enter_commits, rec), [Action::PlayPause].into());
+        assert_eq!(fired(press(Key::Enter, Modifiers::NONE), &enter_commits, fbf), [].into());
+        // A held key's repeats (egui marks a press of a key already down as one): stepping
+        // repeats, play/pause doesn't.
+        let held = |key| {
+            let ctx = egui::Context::default();
+            let mut out = vec![];
+            for _ in 0..2 {
+                frame(&ctx, press(key, Modifiers::NONE), |ui| out.push(ui.ctx().input_mut(|i| pressed(i, &map, normal, |_| true))));
+            }
+            out
+        };
+        assert_eq!(held(Key::Space), vec![[Action::PlayPause].into(), BTreeSet::new()]);
+        assert_eq!(held(Key::ArrowRight), vec![[Action::StepForward].into(), [Action::StepForward].into()]);
         // Cmd+S saves whatever S plays.
         assert_eq!(fired(press(Key::S, Modifiers::COMMAND), &map, rec), [Action::Save].into());
         // A platform's Copy event is Copy.

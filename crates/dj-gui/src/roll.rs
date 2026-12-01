@@ -48,6 +48,10 @@ pub enum Action {
     Seek(u64),
     /// Open the editor for the non-input lines on this frame.
     OpenFrame(u64),
+    /// Edit the event on line `line` of the segment, at `frame`; `at` is under its marker.
+    EditEvent { line: usize, frame: u64, at: Pos2 },
+    /// The event on line `line` was dragged to frame `to`.
+    MoveLine { line: usize, to: u64 },
     /// New spans for one or more buttons; `from` is the first frame whose input changed.
     Edit { edits: Vec<(InputKey, Vec<(u64, u64)>)>, from: u64 },
     /// New values for stick axes (`Segment::values`' form); `from` as for `Edit`.
@@ -63,6 +67,17 @@ enum SelOp {
 
 /// A press is named by its button and first frame.
 type PressId = (InputKey, u64);
+
+/// An event marker held down: a click edits the event, a drag moves it to frame `to`.
+struct MarkerDrag {
+    line: usize,
+    from: u64,
+    to: u64,
+    /// Where the pointer was pressed, in fractional frames.
+    anchor: f32,
+    /// Under the marker, where its editor opens.
+    at: Pos2,
+}
 
 /// A drag in select mode. Frame positions are fractional frames, so the
 /// view can scroll under a drag without losing its anchor.
@@ -298,6 +313,8 @@ impl Group {
 
 struct Marker {
     frame: u64,
+    /// The segment line it stands for.
+    line: usize,
     glyph: &'static str,
     color: Color32,
     text: String,
@@ -313,6 +330,8 @@ struct Model {
     frames: u64,
     groups: Vec<Group>,
     markers: Vec<Marker>,
+    /// The segment's checkpoints (frame, hash): ticks on the ruler.
+    checkpoints: Vec<(u64, String)>,
     prev: Option<Side>,
     next: Option<Side>,
 }
@@ -393,6 +412,10 @@ pub struct RollState {
     jump_to: Option<u64>,
     /// Record mode is on: the ruler is tinted red.
     pub recording: bool,
+    marker_drag: Option<MarkerDrag>,
+    /// Where the marker lane was last drawn: the timeline's left edge, its right edge and
+    /// the lane's bottom, for `lane_point`.
+    lane: Option<(f32, f32, f32)>,
     /// The roll's own actions whose shortcuts were pressed this frame (`App::shortcuts`
     /// reads the keyboard; these come only with presses selected and recording off).
     pub keys: BTreeSet<crate::keys::Action>,
@@ -400,7 +423,7 @@ pub struct RollState {
 
 impl Default for RollState {
     fn default() -> Self {
-        RollState { px_per_frame: 4.0, scroll_x: 0.0, scroll_y: 0.0, follow: true, all_buttons: false, labels: true, markers_open: false, draw: false, open: HashMap::new(), gen: 0, model: None, drag: None, last_len: 4, sel: BTreeSet::new(), gesture: None, axis_drag: None, axis_edge: None, axis_type: None, scrubbing: false, jump_to: None, recording: false, keys: BTreeSet::new() }
+        RollState { px_per_frame: 4.0, scroll_x: 0.0, scroll_y: 0.0, follow: true, all_buttons: false, labels: true, markers_open: false, draw: false, open: HashMap::new(), gen: 0, model: None, drag: None, last_len: 4, sel: BTreeSet::new(), gesture: None, axis_drag: None, axis_edge: None, axis_type: None, scrubbing: false, jump_to: None, recording: false, marker_drag: None, lane: None, keys: BTreeSet::new() }
     }
 }
 
@@ -494,21 +517,19 @@ fn build_model(col: &Project, id: &str, gen: u64, all_buttons: bool, controls: &
                     other.entry((key.port, key.device)).or_default().push(l.frame);
                 }
             }
-            Command::Device { port, device } => markers.push(Marker { frame: l.frame, glyph: "◆", color: Color32::from_rgb(120, 200, 230), text: format!("[DEVICE] P{} = {device}", port + 1), label: format!("P{} dev {device}", port + 1) }),
+            Command::Device { port, device } => markers.push(Marker { frame: l.frame, line: l.line_no, glyph: "◆", color: Color32::from_rgb(120, 200, 230), text: format!("[DEVICE] P{} = {device}", port + 1), label: format!("P{} dev {device}", port + 1) }),
             Command::Write { region, address, bytes, at } => {
                 let hex: Vec<String> = bytes.iter().map(|b| format!("{b:02X}")).collect();
                 let place = at.as_ref().map(|(r, o)| format!(" @{r}:0x{o:X}")).unwrap_or_default();
-                markers.push(Marker { frame: l.frame, glyph: "✏", color: Color32::from_rgb(200, 120, 220), text: format!("[WRITE] {region} 0x{address:X} {}{place}", hex.join(" ")), label: format!("{region} {address:X}={}", hex.join(" ")) })
+                markers.push(Marker { frame: l.frame, line: l.line_no, glyph: "✏", color: Color32::from_rgb(200, 120, 220), text: format!("[WRITE] {region} 0x{address:X} {}{place}", hex.join(" ")), label: format!("{region} {address:X}={}", hex.join(" ")) })
             }
-            Command::Event { text, .. } => markers.push(Marker { frame: l.frame, glyph: "⚑", color: Color32::from_rgb(240, 210, 90), text: format!("[EVENT] {text}"), label: text.clone() }),
-            Command::Reset => markers.push(Marker { frame: l.frame, glyph: "⟲", color: Color32::from_rgb(230, 90, 80), text: "[RESET]".into(), label: t::RESET_LABEL.into() }),
-            Command::Screenshot => markers.push(Marker { frame: l.frame, glyph: "▣", color: Color32::from_gray(200), text: "[SCREENSHOT]".into(), label: String::new() }),
-            Command::Rng { name, count } => markers.push(Marker { frame: l.frame, glyph: "🎲", color: Color32::from_gray(200), text: format!("[RNG] {name} {count}"), label: format!("rng {name}") }),
+            Command::Event { text, .. } => markers.push(Marker { frame: l.frame, line: l.line_no, glyph: "⚑", color: Color32::from_rgb(240, 210, 90), text: format!("[EVENT] {text}"), label: text.clone() }),
+            Command::Reset => markers.push(Marker { frame: l.frame, line: l.line_no, glyph: "⟲", color: Color32::from_rgb(230, 90, 80), text: "[RESET]".into(), label: t::RESET_LABEL.into() }),
+            Command::Screenshot => markers.push(Marker { frame: l.frame, line: l.line_no, glyph: "▣", color: Color32::from_gray(200), text: "[SCREENSHOT]".into(), label: String::new() }),
+            Command::Rng { name, count } => markers.push(Marker { frame: l.frame, line: l.line_no, glyph: "🎲", color: Color32::from_gray(200), text: format!("[RNG] {name} {count}"), label: format!("rng {name}") }),
         }
     }
-    for (f, h) in r.checkpoints().unwrap_or_default() {
-        markers.push(Marker { frame: f, glyph: "✔", color: Color32::from_rgb(92, 184, 92), text: format!("checkpoint {h}"), label: String::new() });
-    }
+    let checkpoints = r.checkpoints().unwrap_or_default();
     // A controller the project hides whole (`hidden = true`) stays out, unless the segment
     // sets something on it or every button is shown: its inputs would be edits nobody sees.
     let ports_used: BTreeSet<u32> = r.lines.iter().filter_map(|l| if let Command::Input { key, .. } = &l.command { Some(key.port) } else { None }).collect();
@@ -581,7 +602,7 @@ fn build_model(col: &Project, id: &str, gen: u64, all_buttons: bool, controls: &
         groups.push(Group { port, device, name: format!("P{} {}", port + 1, device_name(device)), rows, axes, union, other: oth, presses });
     }
     markers.sort_by_key(|m| m.frame);
-    Model { id: id.to_string(), gen, all_buttons, controls: controls.clone(), frames, groups, markers, prev: None, next: None }
+    Model { id: id.to_string(), gen, all_buttons, controls: controls.clone(), frames, groups, markers, checkpoints, prev: None, next: None }
 }
 
 /// Spans overlapping `[f0, f1)`, found by binary search.
@@ -638,6 +659,14 @@ enum Item {
 
 impl RollState {
     /// The selected notes with their spans, in the segment the roll last drew.
+    /// The point under the marker lane at frame `f`, where an event's editor opens (kept to
+    /// the visible timeline); None before the roll is drawn.
+    pub fn lane_point(&self, f: u64) -> Option<Pos2> {
+        let (left, right, bottom) = self.lane?;
+        let x = left + (f as f32 + 0.5 - self.scroll_x) * self.px_per_frame;
+        Some(Pos2::new(x.clamp(left, right - 40.0), bottom))
+    }
+
     pub fn selected_notes(&self) -> Vec<(InputKey, (u64, u64))> {
         let Some(m) = &self.model else { return vec![] };
         self.sel
@@ -794,6 +823,7 @@ impl RollState {
         }
         let lane_h = MARK_H * lane_rows as f32;
         let rows_top = rect.top() + RULER_H + lane_h;
+        self.lane = Some((tl_left, rect.right(), rows_top));
         let ppf = self.px_per_frame;
 
         // Layout of rows.
@@ -883,7 +913,6 @@ impl RollState {
         let row_y = |r: usize| rect.top() + RULER_H + MARK_H * (r as f32 + 0.5);
         let prio = |mk: &Marker| match mk.glyph {
             "⚑" => 3,
-            "✔" => 0,
             "▣" => 1,
             _ => 2,
         };
@@ -1056,7 +1085,16 @@ impl RollState {
                 if p.x < tl_left && p.y >= rect.top() + RULER_H && p.y < rect.top() + RULER_H + MARK_H {
                     self.markers_open = !self.markers_open;
                 } else if let Some(bi) = marker_at(p) {
-                    action = Some(Action::OpenFrame(boxes[bi].frame));
+                    // A lone event: a click edits it, a drag moves it. Anything else (a box
+                    // standing for several lines, a write): the frame's lines.
+                    let b = &boxes[bi];
+                    match b.ixs.as_slice() {
+                        [i] if b.hidden == 0 && m.markers[*i].glyph == "⚑" && !outside(p.x) => {
+                            let at = Pos2::new(b.x, rect.top() + RULER_H + MARK_H * (b.row as f32 + 1.0));
+                            self.marker_drag = Some(MarkerDrag { line: m.markers[*i].line, from: b.frame, to: b.frame, anchor: ff_at(p.x), at });
+                        }
+                        _ => action = Some(Action::OpenFrame(b.frame)),
+                    }
                 } else if p.x >= tl_left && outside(p.x) {
                     // In a neighbour: read-only, a click does nothing.
                 } else if p.y < rect.top() + RULER_H && p.x >= tl_left {
@@ -1208,7 +1246,14 @@ impl RollState {
                 None => {}
             }
         }
+        if let (true, Some(d), Some(p)) = (down, &mut self.marker_drag, ui.input(|i| i.pointer.interact_pos())) {
+            let to = (d.from as f32 + (ff_at(p.x) - d.anchor)).round().clamp(0.0, m.frames.saturating_sub(1) as f32);
+            d.to = to as u64;
+        }
         if released || !down {
+            if let Some(d) = self.marker_drag.take() {
+                action = Some(if d.to != d.from { Action::MoveLine { line: d.line, to: d.to } } else { Action::EditEvent { line: d.line, frame: d.from, at: d.at } });
+            }
             if let Some(g) = self.gesture.take() {
                 match g {
                     Gesture::Move { delta, click, dr, .. } => {
@@ -1609,6 +1654,18 @@ impl RollState {
                 stale_rect = Some((Rect::from_min_max(Pos2::new(x0, rect.top()), Pos2::new(x1, rect.top() + RULER_H)), u.hint.clone()));
             }
         }
+        // Checkpoints: small green ticks along the ruler's foot (hover for the hash). They are
+        // hashes the segment recorded, not lines in it.
+        let mut checkpoint_hover = None;
+        for (f, h) in m.checkpoints.iter().filter(|(f, _)| *f + 1 >= f0 && *f <= f1) {
+            let x = x_of(*f as f32);
+            let foot = rect.top() + RULER_H;
+            let green = Color32::from_rgb(92, 184, 92);
+            grid.add(egui::Shape::convex_polygon(vec![Pos2::new(x - 4.0, foot), Pos2::new(x + 4.0, foot), Pos2::new(x, foot - 6.0)], green, Stroke::NONE));
+            if pointer.is_some_and(|p| (p.x - x).abs() <= 5.0 && p.y >= rect.top() && p.y <= foot) {
+                checkpoint_hover = Some(format!("Checkpoint at frame {f}: the state hash {h} was recorded here. An edit before it removes it."));
+            }
+        }
         // Outside the segment: dimmed, with the boundary marked.
         let start_x = x_of(0.0);
         if start_x > tl_left {
@@ -1651,11 +1708,21 @@ impl RollState {
         for (x, y, text, c) in &marker_labels {
             grid.text(Pos2::new(*x, *y), Align2::LEFT_CENTER, text, font.clone(), *c);
         }
-        if let Some(bi) = pointer.and_then(marker_at) {
-            let (f, ixs) = (&boxes[bi].frame, &boxes[bi].ixs);
-            let lines: Vec<String> = ixs.iter().map(|i| format!("frame {}: {}", m.markers[*i].frame, m.markers[*i].text)).collect();
-            hover_text = Some(format!("{}\nclick to edit frame {f}", lines.join("\n")));
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        // An event being dragged: where it would go.
+        if let Some(d) = self.marker_drag.as_ref().filter(|d| d.to != d.from) {
+            let x = x_of(d.to as f32 + 0.5 * (ppf >= 4.0) as u8 as f32);
+            let c = Color32::from_rgb(240, 210, 90);
+            grid.line_segment([Pos2::new(x, my), Pos2::new(x, rect.bottom())], Stroke::new(1.0, c.gamma_multiply(0.6)));
+            grid.text(Pos2::new(x, my), Align2::CENTER_CENTER, "⚑", FontId::proportional(12.0), c);
+            hover_text = Some(format!("Move the event to frame {}", d.to));
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        } else if let Some(bi) = pointer.and_then(marker_at) {
+            let b = &boxes[bi];
+            let lines: Vec<String> = b.ixs.iter().map(|i| format!("frame {}: {}", m.markers[*i].frame, m.markers[*i].text)).collect();
+            let lone_event = b.hidden == 0 && matches!(b.ixs.as_slice(), [i] if m.markers[*i].glyph == "⚑");
+            let how = if lone_event { t::MARKER_EVENT_HINT.to_string() } else { format!("click to see the lines on frame {}", b.frame) };
+            hover_text = Some(format!("{}\n{how}", lines.join("\n")));
+            ui.ctx().set_cursor_icon(if lone_event { egui::CursorIcon::Grab } else { egui::CursorIcon::PointingHand });
         }
 
         // Playhead and hover line.
@@ -1676,6 +1743,8 @@ impl RollState {
                 let side = if ff < 0.0 { m.prev.as_ref().map(|s| (s, ff + s.frames as f32)) } else if ff >= m.frames as f32 { m.next.as_ref().map(|s| (s, ff - m.frames as f32)) } else { None };
                 if let Some((s, f)) = side.filter(|(s, f)| *f >= 0.0 && *f < s.frames as f32) {
                     hover_text = Some(format!("\"{}\", frame {} (step or play across to edit it)", s.title, f.floor() as u64));
+                } else if let Some(c) = checkpoint_hover.take() {
+                    hover_text = Some(c);
                 } else if let Some((_, hint)) = stale_rect.filter(|(r, _)| r.contains(p)) {
                     hover_text = Some(hint);
                 }

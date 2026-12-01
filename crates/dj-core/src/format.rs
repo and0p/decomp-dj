@@ -126,6 +126,34 @@ pub enum Command {
     Rng { name: String, count: u64 },
 }
 
+impl Command {
+    /// The command as a segment line spells it, without the frame: the inverse of
+    /// `parse_body_line` (`[EVENT @12,34] text`, `[WRITE] RAM 0x0451 63 @PRG:0x197`).
+    pub fn text(&self) -> String {
+        match self {
+            Command::Input { key, value, .. } => input_text(*key, *value),
+            Command::Device { port, device } => format!("[DEVICE] P{} {}", port + 1, device_name(*device)),
+            Command::Write { region, address, bytes, at } => {
+                let bytes: Vec<String> = bytes.iter().map(|b| format!("{b:02X}")).collect();
+                let at = at.as_ref().map(|(r, o)| format!(" @{r}:0x{o:X}")).unwrap_or_default();
+                format!("[WRITE] {region} 0x{address:X} {}{at}", bytes.join(" "))
+            }
+            Command::Event { text, pos: Some((x, y)) } => format!("[EVENT @{x},{y}] {}", text.trim()),
+            Command::Event { text, pos: None } => format!("[EVENT] {}", text.trim()),
+            Command::Reset => "[RESET]".into(),
+            Command::Screenshot => "[SCREENSHOT]".into(),
+            Command::Rng { name, count } => format!("[RNG] {name} {count}"),
+        }
+    }
+
+    /// Whether the line can change what the game does: everything but events and
+    /// screenshots, which are notes for people and tools. Editing only those keeps every
+    /// hash.
+    pub fn changes_state(&self) -> bool {
+        !matches!(self, Command::Event { .. } | Command::Screenshot)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Line {
     pub frame: u64,
@@ -587,6 +615,40 @@ impl Segment {
             return Err(e);
         }
         Ok(())
+    }
+
+    /// Adds `command` on `frame`, after any lines already there. Returns the new line's
+    /// number (lines are renumbered by every edit).
+    pub fn insert_command(&mut self, frame: u64, command: &Command) -> Result<usize> {
+        let text = command.text();
+        if text.contains('\n') {
+            bail!("a line can't hold a line break");
+        }
+        self.insert_line(frame, &text)?;
+        self.lines.iter().rev().find(|l| l.frame == frame && l.command == *command).map(|l| l.line_no).ok_or_else(|| anyhow!("the new line didn't read back as {text}"))
+    }
+
+    /// Replaces a body line's command, keeping its frame, or removes it (None).
+    pub fn set_command(&mut self, line_no: usize, command: Option<&Command>) -> Result<()> {
+        let text = command.map(Command::text);
+        if text.as_ref().is_some_and(|t| t.contains('\n')) {
+            bail!("a line can't hold a line break");
+        }
+        self.replace_line(line_no, text.as_deref())
+    }
+
+    /// Moves a body line to `frame` (after the lines already there). Returns its new number.
+    pub fn move_line(&mut self, line_no: usize, frame: u64) -> Result<usize> {
+        let command = self.lines.iter().find(|l| l.line_no == line_no).map(|l| l.command.clone()).ok_or_else(|| anyhow!("no body line {line_no}"))?;
+        let old = self.clone();
+        self.replace_line(line_no, None)?;
+        match self.insert_command(frame, &command) {
+            Ok(n) => Ok(n),
+            Err(e) => {
+                *self = old;
+                Err(e)
+            }
+        }
     }
 
     /// Replaces a body line's command (keeping its frame), or removes the line when `command` is None.
@@ -1122,6 +1184,43 @@ fn parse_input(rest: &str) -> Result<Command> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commands_read_back_as_written() {
+        let lines = [
+            "[EVENT] Boss appears",
+            "[EVENT @12,-3] Missile hits",
+            "[WRITE] RAM 0x451 63 0A",
+            "[WRITE] RAM 0x10 FF @PRG:0x197",
+            "[DEVICE] P2 MOUSE",
+            "[RESET]",
+            "[SCREENSHOT]",
+            "[RNG] enemy 3",
+            "P1 JOYPAD START 1",
+        ];
+        for l in lines {
+            let (_, c) = parse_body_line(&format!("5 {l}")).unwrap();
+            assert_eq!(parse_body_line(&format!("5 {}", c.text())).unwrap().1, c, "{l}");
+        }
+        assert_eq!(parse_body_line("0 [WRITE] ram 451 63").unwrap().1.text(), "[WRITE] RAM 0x451 63");
+        assert!(!parse_body_line("0 [EVENT] x").unwrap().1.changes_state());
+        assert!(parse_body_line("0 [WRITE] RAM 0 1").unwrap().1.changes_state());
+    }
+
+    #[test]
+    fn typed_line_edits() {
+        let mut r = Segment::parse("dj-segment 1\nid: a\nparent: none\nframes: 100\n---\n10 P1 JOYPAD A 1\n30 [EVENT] middle\n").unwrap();
+        let ev = |t: &str| Command::Event { text: t.into(), pos: None };
+        let n = r.insert_command(30, &ev("second")).unwrap();
+        assert_eq!(r.line_command_text(n).as_deref(), Some("[EVENT] second"));
+        let n = r.move_line(n, 50).unwrap();
+        assert_eq!(r.lines.iter().find(|l| l.line_no == n).map(|l| l.frame), Some(50));
+        r.set_command(n, Some(&ev("renamed"))).unwrap();
+        assert!(r.body().contains("50 [EVENT] renamed"));
+        assert!(r.insert_command(1, &ev("two\nlines")).is_err());
+        r.set_command(n, None).unwrap();
+        assert!(!r.body().contains("renamed"));
+    }
 
     #[test]
     fn first_lines_old_and_newer() {

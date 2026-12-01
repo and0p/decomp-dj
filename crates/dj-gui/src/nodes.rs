@@ -2,9 +2,8 @@
 
 use crate::strings as t;
 use crate::widgets::col_title;
-use crate::{App, FrameDialog, NodeDialog, StartFile};
+use crate::{App, NodeDialog, StartFile};
 use anyhow::{anyhow, Result};
-use dj_core::format::Command;
 use eframe::egui::{self, RichText};
 use std::collections::HashSet;
 
@@ -649,58 +648,5 @@ impl App {
         }
         self.roll.invalidate();
         Ok(())
-    }
-
-    pub(crate) fn open_frame_dialog(&mut self, frame: u64, new_text: &str) {
-        self.dlg.frame = Some(FrameDialog { frame, rows: vec![], new_text: new_text.to_string(), focus: true });
-        self.refresh_frame_dialog();
-    }
-
-    pub(crate) fn refresh_frame_dialog(&mut self) {
-        let (Some(col), Some(id), Some(d)) = (&self.col, &self.selected, &mut self.dlg.frame) else { return };
-        let r = &col.segments[id];
-        d.rows = r.lines.iter().filter(|l| l.frame == d.frame && !matches!(l.command, Command::Input { .. })).filter_map(|l| r.line_command_text(l.line_no).map(|t| (l.line_no, t))).collect();
-    }
-
-    /// Changes a non-input line on the selected segment: replace (Some) or delete (None) an
-    /// existing line, or add a new one when `line_no` is None.
-    pub(crate) fn edit_line(&mut self, frame: u64, line_no: Option<usize>, text: Option<&str>) {
-        let (Some(col), Some(id)) = (&mut self.col, self.selected.clone()) else { return };
-        let r = col.segments.get(&id).unwrap();
-        // Events and screenshots don't touch the game; everything else may.
-        let harmless = |t: &str| {
-            let t = t.trim_start().to_ascii_uppercase();
-            t.starts_with("[EVENT") || t.starts_with("[SCREENSHOT")
-        };
-        let old_text = line_no.and_then(|n| r.line_command_text(n));
-        if let (Some(o), Some(t)) = (&old_text, text) {
-            if o.trim() == t.trim() {
-                return;
-            }
-        }
-        if line_no.is_none() && text.is_none() {
-            return;
-        }
-        if !self.remember(if text.is_none() { t::DELETE_LINE } else if line_no.is_none() { t::ADD_LINE } else { t::EDIT_LINE }, &[&id]) {
-            return;
-        }
-        let Some(col) = &mut self.col else { return };
-        let r = col.segments.get_mut(&id).unwrap();
-        let res = match (line_no, text) {
-            (Some(n), t) => r.replace_line(n, t),
-            (None, Some(t)) => r.insert_line(frame, t),
-            (None, None) => Ok(()),
-        };
-        if let Err(e) = res {
-            self.error(e);
-            return;
-        }
-        self.edited.insert(id.clone());
-        self.roll.invalidate();
-        let changes_state = !(old_text.as_deref().is_none_or(harmless) && text.is_none_or(harmless));
-        if changes_state {
-            self.invalidate_from(&id, frame);
-        }
-        self.refresh_frame_dialog();
     }
 }

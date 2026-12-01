@@ -24,6 +24,7 @@ impl App {
         self.join_window(ctx);
         self.segment_window(ctx);
         self.frame_window(ctx);
+        self.event_editor(ctx);
     }
 
     /// A comparison core that failed to load.
@@ -501,65 +502,5 @@ impl App {
             }
         }
     }
-
-    /// The commands at one frame.
-    fn frame_window(&mut self, ctx: &egui::Context) {
-        if let Some(mut d) = self.dlg.frame.take() {
-            let mut open = true;
-            let mut change: Option<(Option<usize>, Option<String>)> = None;
-            let title = format!("Frame {}", d.frame);
-            egui::Window::new(title).id(egui::Id::unique("frame_dialog")).open(&mut open).collapsible(false).default_width(460.0).show(ctx, |ui| {
-                ui.label(RichText::new(t::EVENTS_RAM_WRITES_AND_OTHER).weak());
-                ui.add_space(4.0);
-                if d.rows.is_empty() {
-                    ui.label(RichText::new(t::NO_LINES_ON_THIS_FRAME).italics());
-                }
-                for (n, text) in &mut d.rows {
-                    ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(text).desired_width(330.0).font(egui::TextStyle::Monospace));
-                        if ui.button(t::APPLY).clicked() {
-                            change = Some((Some(*n), Some(text.clone())));
-                        }
-                        if ui.button(t::DELETE).clicked() {
-                            change = Some((Some(*n), None));
-                        }
-                    });
-                }
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.label(t::NEW);
-                    if ui.small_button(t::EVENT).clicked() {
-                        d.new_text = "[EVENT] ".into();
-                    }
-                    if ui.small_button(t::RAM_WRITE).clicked() {
-                        d.new_text = "[WRITE] RAM 0x0000 00".into();
-                    }
-                });
-                ui.horizontal(|ui| {
-                    let te = ui.add(egui::TextEdit::singleline(&mut d.new_text).desired_width(330.0).font(egui::TextStyle::Monospace).hint_text(t::EVENT_BOSS_APPEARS));
-                    if d.focus {
-                        te.request_focus();
-                        d.focus = false;
-                    }
-                    let enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if (ui.button(t::ADD).clicked() || enter) && !d.new_text.trim().is_empty() {
-                        change = Some((None, Some(d.new_text.clone())));
-                    }
-                });
-                ui.label(RichText::new(t::A_WRITE_TAKES_ANY_NUMBER).weak().small());
-            });
-            let frame = d.frame;
-            let added = matches!(change, Some((None, Some(_))));
-            self.dlg.frame = open.then_some(d);
-            if let Some((n, t)) = change {
-                self.edit_line(frame, n, t.as_deref());
-                if added && !self.message.as_ref().is_some_and(|m| m.1) {
-                    if let Some(d) = &mut self.dlg.frame {
-                        d.new_text = "[EVENT] ".into();
-                        d.focus = true;
-                    }
-                }
-            }
-        }
-    }
 }
+

@@ -100,8 +100,10 @@ impl App {
                 }
                 ui.separator();
                 if ui.add_enabled(has, egui::Button::new(t::ADD_EVENT_AT_PLAYHEAD).shortcut_text(self.rec.keymap.shortcut_text(ui.ctx(), Action::AddEvent))).clicked() {
-                    let f = self.pb.as_ref().and_then(|p| p.shown()).unwrap_or(0);
-                    self.open_frame_dialog(f, "[EVENT] ");
+                    self.add_event_here();
+                }
+                if ui.add_enabled(has, egui::Button::new(t::ADD_WRITE_AT_PLAYHEAD).shortcut_text(self.rec.keymap.shortcut_text(ui.ctx(), Action::AddWrite))).on_hover_text(t::ADD_WRITE_AT_PLAYHEAD_TIP).clicked() {
+                    self.add_write_here();
                 }
                 if ui.add_enabled(sel.is_some(), egui::Button::new(t::PROPERTIES)).clicked() {
                     self.open_node_dialog(sel.as_deref().unwrap());
@@ -276,7 +278,7 @@ impl App {
             self.roll.select_all();
         }
         let rename = on(Action::Rename);
-        if rename && self.dlg.node.is_none() && self.dlg.frame.is_none() && self.dlg.renaming.is_none() {
+        if rename && self.dlg.node.is_none() && self.dlg.frame.is_none() && self.dlg.event.is_none() && self.dlg.renaming.is_none() {
             if let (Some(id), Some(col)) = (&self.selected, &self.col) {
                 let title = col.segments[id].title().to_string();
                 self.dlg.renaming = Some((id.clone(), title, true));
@@ -287,8 +289,10 @@ impl App {
             }
         }
         if on(Action::AddEvent) && self.pb.is_some() {
-            let f = self.pb.as_ref().and_then(|p| p.shown()).unwrap_or(0);
-            self.open_frame_dialog(f, "[EVENT] ");
+            self.add_event_here();
+        }
+        if on(Action::AddWrite) && self.pb.is_some() {
+            self.add_write_here();
         }
         if on(Action::PlayPause) {
             self.toggle_play();

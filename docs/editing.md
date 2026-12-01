@@ -270,13 +270,35 @@ it is dimmed.
 
 ### Markers
 
-The marker lane, above the button rows, shows events, RAM writes, `[DEVICE]` and
-`[RESET]` lines, screenshots and checkpoints. Click "markers" in the label column to open
-or close it, like a controller.
+The marker lane, above the button rows, shows events, RAM writes, `[DEVICE]`, `[RESET]` and
+`[RNG]` lines and screenshots. Click "markers" in the label column to open or close it, like
+a controller. Checkpoints (hashes a play recorded, not lines) are small green ticks on the
+frame ruler instead: hover one for its hash. An edit before a checkpoint removes it, so
+deleting an event never leaves one behind unless it was there already (a join records one
+at the join frame beside its event).
 
 - Closed, it is one row: markers on one frame share a box, and markers too close together hide behind the most important one (events first), which shows "+N" for the rest.
 - Open, every marker gets its own box with its whole label: events in the top rows, writes and everything else below. Labels run until the next marker in their row.
-- Hover for all markers at that spot; click one to edit, delete or add lines on that frame. **E** adds an event at the playhead.
+- Hover for all markers at that spot.
+
+**Events.** **E** (Add event at playhead, in the Edit menu too) opens a small editor under
+the marker lane at the playhead: type what happens and press Enter. Shift+Enter saves and
+starts another event on the same frame; Escape cancels. Clicking an event's marker opens
+the same editor with its text, its frame and **Delete**. Dragging an event's marker moves it
+to another frame. Events change nothing in the game, so adding, editing, moving or deleting
+one keeps every hash. Each change is one undo step.
+
+**The frame dialog.** Clicking any other marker (a RAM write, a box standing for several
+lines) opens the frame's lines: each with what it does ("✏ RAM 0x451 ← 63 0A"), **Edit**
+and **Delete**, and any checkpoint recorded on that frame. **+ Add** adds an event, a RAM
+write, a reset, a device change, an RNG advance or a screenshot, each with a form. The RAM
+write form has the region (from the core's memory, with its size), the address and the
+bytes in hex, what the core's memory holds there now, and **Write when an instruction
+runs** for an `@REGION:offset` write ([segments.md](segments.md#memory-writes)). Add RAM
+write at playhead (Edit menu; no key until you give it one in Shortcuts) opens this dialog
+on the frame shown with a new write's form. **Raw** shows the lines as the segment file
+spells them, to edit as text. A change to anything but an event or a screenshot drops the
+hashes after its frame, as any edit does.
 
 ### Undo, cut, copy and paste
 

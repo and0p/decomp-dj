@@ -67,6 +67,10 @@ pub struct GuiLocal {
     /// "Don't show this again" on the warning before a snapshot is made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hide_snapshot_warning: Option<bool>,
+    /// Light playback: playing in the GUI doesn't gather coverage or store snapshots in
+    /// the database, for a core that only just keeps up (docs/gui.md#light-playback).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light_playback: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -366,8 +370,9 @@ pub fn layered_table(root: &Path) -> Result<toml::Table> {
 }
 
 /// `[keyboard]` in .local/local.toml: which key plays each button of the controller being
-/// recorded (docs/gui.md). Keys are named as the GUI names them ("W", "Space", "ArrowUp").
-/// Once written, the table is the whole set: a button not listed has no key.
+/// recorded, and the GUI's shortcuts (docs/gui.md#keyboard). Keys are named as the GUI names
+/// them ("W", "Space", "ArrowUp"). Once buttons are written, they are the whole set: a
+/// button not listed has no key.
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
 pub struct KeyboardLocal {
     /// Joypad button (B, Y, SELECT, START, UP, ...) to key.
@@ -379,6 +384,11 @@ pub struct KeyboardLocal {
     /// Frame by frame: steps back one frame (default Backspace).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rewind: Option<String>,
+    /// `[keyboard.shortcuts]`: the GUI's actions whose shortcuts aren't dj's own, by name
+    /// (`add_event = ["Shift+E"]`; an empty list: no shortcut). Cmd is Ctrl on Windows and
+    /// Linux. An action not listed keeps dj's.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub shortcuts: BTreeMap<String, Vec<String>>,
 }
 
 /// `[record]` in .local/local.toml: the Record dropdown's options.
@@ -570,28 +580,14 @@ impl Project {
 
     /// Adds a symbol map: a `[[symbols]]` entry for `file`, appended to config.toml so the
     /// rest of the file stays as written, and to `self.config`. The format comes from the
-    /// file's name (`analysis::known_format`). A file outside the project is copied into
-    /// `symbols/` first, as `dj init --symbols` does. Returns the entry and whether it copied.
-    pub fn add_symbol_map(&mut self, file: &Path) -> Result<(SymbolsConfig, bool)> {
+    /// file's name (`analysis::known_format`). Nothing is copied: the entry names the file by
+    /// its path from the project's folder (`scaffold::path_from`), as `dj init --symbols` and
+    /// the settings window do. Returns the entry.
+    pub fn add_symbol_map(&mut self, file: &Path) -> Result<SymbolsConfig> {
         let format = crate::analysis::known_format(file).ok_or_else(|| {
             anyhow!("can't tell the format of {} from its name: name it .dbg, .mlb, .map, .elf, .csv or symbol_addrs.txt, or add the [[symbols]] entry to config.toml by hand", file.display())
         })?;
-        let root = std::fs::canonicalize(&self.root)?;
-        let abs = std::fs::canonicalize(file).with_context(|| format!("reading {}", file.display()))?;
-        let (rel, copied) = match abs.strip_prefix(&root) {
-            Ok(r) => (r.to_path_buf(), false),
-            Err(_) => {
-                let name = abs.file_name().ok_or_else(|| anyhow!("bad symbol map path {}", abs.display()))?;
-                let to = root.join("symbols").join(name);
-                if to.exists() {
-                    bail!("{} already exists; pick that file instead, or rename one of them", to.display());
-                }
-                std::fs::create_dir_all(root.join("symbols"))?;
-                std::fs::copy(&abs, &to).with_context(|| format!("copying {} to {}", abs.display(), to.display()))?;
-                (Path::new("symbols").join(name), true)
-            }
-        };
-        let rel = rel.to_string_lossy().replace('\\', "/");
+        let rel = crate::scaffold::path_from(&self.root, file)?;
         if self.config.symbols.iter().any(|s| s.file == rel) {
             bail!("{rel} is already a symbol map of this project");
         }
@@ -610,7 +606,7 @@ impl Project {
                 match entry {
                     Ok(e) => {
                         self.config.symbols = c.symbols;
-                        Ok((e, copied))
+                        Ok(e)
                     }
                     Err(e) => {
                         std::fs::write(&cfg_path, &old)?;
@@ -1157,8 +1153,8 @@ mod layering_tests {
         let commented = format!("# keep me\n{CONFIG}");
         let (dir, mut col) = project(&commented, None);
         std::fs::write(dir.join("game.dbg"), "").unwrap();
-        let (e, copied) = col.add_symbol_map(&dir.join("game.dbg")).unwrap();
-        assert_eq!((e.file.as_str(), e.format.as_str(), copied), ("game.dbg", "ca65-dbg", false));
+        let e = col.add_symbol_map(&dir.join("game.dbg")).unwrap();
+        assert_eq!((e.file.as_str(), e.format.as_str()), ("game.dbg", "ca65-dbg"));
         assert_eq!(col.config.symbols.len(), 1);
         let text = std::fs::read_to_string(dir.join("config.toml")).unwrap();
         assert!(text.starts_with("# keep me\n") && text.ends_with("[[symbols]]\nfile = \"game.dbg\"\nformat = \"ca65-dbg\"\n"), "{text}");
@@ -1167,12 +1163,13 @@ mod layering_tests {
         assert!(col.add_symbol_map(&dir.join("game.dbg")).is_err());
         std::fs::write(dir.join("notes.txt"), "").unwrap();
         assert!(col.add_symbol_map(&dir.join("notes.txt")).unwrap_err().to_string().contains("can't tell the format"));
-        // A file outside the project is copied into symbols/.
-        let outside = std::env::temp_dir().join(format!("dj-outside-{}.mlb", uuid::Uuid::new_v4()));
+        // A file outside the project is named where it is, and nothing is copied.
+        let name = format!("dj-outside-{}.mlb", uuid::Uuid::new_v4());
+        let outside = dir.parent().unwrap().join(&name);
         std::fs::write(&outside, "").unwrap();
-        let (e, copied) = col.add_symbol_map(&outside).unwrap();
-        assert!(copied && e.file.starts_with("symbols/") && e.format == "mesen-mlb");
-        assert!(dir.join(&e.file).is_file());
+        let e = col.add_symbol_map(&outside).unwrap();
+        assert_eq!((e.file.clone(), e.format.as_str()), (format!("../{name}"), "mesen-mlb"));
+        assert!(!dir.join("symbols").exists() && dir.join(&e.file).is_file());
         let _ = std::fs::remove_file(&outside);
         let _ = std::fs::remove_dir_all(&dir);
     }

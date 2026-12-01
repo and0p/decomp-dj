@@ -62,7 +62,7 @@ pub(crate) const IN_CONFIG_TOML_OR_DJ: &str = "In config.toml (or dj init --symb
 pub(crate) const SYMBOLS_FILE_SYMBOLS_GAME_DBG: &str = "[[symbols]]\nfile = \"symbols/game.dbg\"\nformat = \"ca65-dbg\"";
 pub(crate) const MORE_IN_DOCS_COVERAGE_MD: &str = "More in docs/coverage.md, Symbol maps.";
 pub(crate) const ADD_SYMBOL_MAP: &str = "Add symbol map…";
-pub(crate) const ADD_SYMBOL_MAP_TIP: &str = "Pick a symbol map: its format comes from the name, and a [[symbols]] entry is added to config.toml. A file outside the project is copied into symbols/ first.";
+pub(crate) const ADD_SYMBOL_MAP_TIP: &str = "Pick a symbol map: its format comes from the name, and a [[symbols]] entry is added to config.toml. The file stays where it is, named by its path from the project's folder.";
 pub(crate) const BUSY_WAIT_FOR_THE_CLEAN_TIP: &str = "Busy: wait for the clean or seek to finish";
 pub(crate) const COVERAGE_UPDATES_WHEN_THE_CLEAN: &str = "Coverage updates when the clean finishes.";
 pub(crate) const NEW_CODE_RUN_BY_UNSAVED_TIP: &str = "New code run by unsaved segments (drafts too) or by the segment being played, and by no saved clean segment. It counts once saved and clean.";
@@ -114,7 +114,6 @@ pub(crate) const A_GNU_LD_MAP_MAP: &str = "a GNU ld map (-Map=) from building th
 pub(crate) const THE_ELF_THE_DECOMP_BUILDS: &str = "the ELF the decomp builds";
 pub(crate) const NAME_REGION_OFFSET_SIZE_CPU: &str = "name,region,offset,size[,cpu_addr] in hex, from anything else (a Ghidra export, say)";
 pub(crate) const CHOOSE_A_SYMBOL_MAP: &str = "Choose a symbol map";
-pub(crate) const COPIED_INTO_THE_PROJECT: &str = ", copied into the project";
 pub(crate) const COVERAGE_NEEDS_THE_ROM_AND: &str = "Coverage needs the ROM and the core.";
 pub(crate) const FUNCTIONS: &str = "Functions";
 pub(crate) const BLOCKS: &str = "Blocks";
@@ -355,7 +354,8 @@ pub(crate) const SET_TIP_COMPARE_PATH: &str = "The core library, with or without
 pub(crate) const SET_TIP_COMPARE_SYNC: &str = "How the core follows the baseline. events (the default): a core that takes dj's events and copies what it needs itself. state: it loads the baseline's save state, for the same emulator with another build or options.";
 pub(crate) const SET_TIP_COMPARE_PREROLL: &str = "For a core that takes events: how many frames dj plays before a place it jumps to for a parity check, so the core has copied the baseline by then. Default 0.";
 pub(crate) const SET_TIP_COMPARE_CONTENT: &str = "What the core loads. true (the default): the project's ROM, which a decomp may need for its assets or may ignore. false: nothing. Anything else is the path of a file to load; a relative one is from the project's folder.";
-pub(crate) const SET_TIP_COMPARE_OPTIONS: &str = "The core's own options, as NAME=value. This machine's are added to the project's, and win where both set one.";
+pub(crate) const SET_TIP_COMPARE_OPTIONS: &str = "The core's own options. With the core loaded, a menu per option; else typed as NAME=value. This machine's are added to the project's, and win where both set one.";
+pub(crate) const SET_COMPARE_OPTIONS_NOT_LOADED: &str = "To choose options from menus of the core's own values, load this core first (Compare > Comparison core), then open the settings.";
 pub(crate) const SET_TIP_COMPARE_BUILD: &str = "A free-form id of the build, for people.";
 pub(crate) const SET_TIP_COMPARE_SHA: &str = "Pins the library: a different file doesn't load.";
 pub(crate) const SET_COMPARE_BROWSE_TIP: &str = "Choose this machine's library for the core";
@@ -461,22 +461,19 @@ pub(crate) const GO_TO_END: &str = "Go to end";
 pub(crate) const COMPARE_MENU: &str = "Compare";
 pub(crate) const MCP_MENU: &str = "MCP";
 pub(crate) const OPEN_A_PROJECT_FOLDER: &str = "Open a project folder";
-pub(crate) const CTRL_S: &str = "Ctrl+S";
 pub(crate) const NO_SEGMENT_SELECTED: &str = "No segment selected";
 pub(crate) const UNDO: &str = "Undo";
 pub(crate) const REDO: &str = "Redo";
 pub(crate) const IN_THE_PIANO_ROLL_A: &str = "In the piano roll, a drag on an empty cell draws a press instead of selecting an area. Hold Ctrl/Cmd for the other one.";
+pub(crate) const LIGHT_PLAYBACK: &str = "Light playback";
+pub(crate) const LIGHT_PLAYBACK_TIP: &str = "For a core that only just keeps up (N64): playing and recording inputs here skip gathering coverage and storing snapshots in the database, which cost a little every frame and a pause now and then. Hashes are still reached and recorded. Coverage and the database are filled in by a clean, or by playing with this off. Kept for this machine.";
+pub(crate) const SET_TIP_LIGHT_PLAYBACK: &str = "On: playing in the app skips gathering coverage and storing snapshots in the database (Emulation > Light playback).";
 pub(crate) const USE_THE_LOCAL_DATABASE: &str = "Use the local database";
 pub(crate) const CHOOSE_THE_ROM: &str = "Choose the ROM";
 pub(crate) const LIBRETRO_CORE: &str = "libretro core";
 pub(crate) const CHOOSE_THE_LIBRETRO_CORE: &str = "Choose the libretro core";
-pub(crate) const SPACE: &str = "Space";
 pub(crate) const PLAY: &str = "Play";
 pub(crate) const PAUSE: &str = "Pause";
-pub(crate) const RIGHT_ARROW: &str = "Right arrow";
-pub(crate) const LEFT_ARROW: &str = "Left arrow";
-pub(crate) const HOME: &str = "Home";
-pub(crate) const END: &str = "End";
 
 // ---- Segment operations ----
 
@@ -622,6 +619,38 @@ pub(crate) const COMMIT_FRAME_BY_FRAME: &str = "Commit (frame by frame)";
 pub(crate) const REWIND_FRAME_BY_FRAME: &str = "Rewind (frame by frame)";
 pub(crate) const PRESS_A_KEY: &str = "press a key…";
 
+// ---- Shortcuts (keys.rs) ----
+
+pub(crate) const KEY_PLAY_PAUSE: &str = "Play / pause";
+pub(crate) const KEY_STEP_FORWARD: &str = "Step forward";
+pub(crate) const KEY_STEP_BACK: &str = "Step back";
+pub(crate) const KEY_GO_TO_START: &str = "Go to start";
+pub(crate) const KEY_GO_TO_END: &str = "Go to end";
+pub(crate) const KEY_ADD_EVENT: &str = "Add event at playhead";
+pub(crate) const KEY_RENAME: &str = "Rename the selected segment";
+pub(crate) const KEY_SAVE: &str = "Save";
+pub(crate) const KEY_UNDO: &str = "Undo";
+pub(crate) const KEY_REDO: &str = "Redo";
+pub(crate) const KEY_CUT: &str = "Cut";
+pub(crate) const KEY_COPY: &str = "Copy";
+pub(crate) const KEY_PASTE: &str = "Paste at play cursor";
+pub(crate) const KEY_SELECT_ALL: &str = "Select every press";
+pub(crate) const KEY_DELETE_PRESSES: &str = "Delete the selected presses";
+pub(crate) const KEY_CLEAR_SELECTION: &str = "Clear the selection";
+pub(crate) const KEY_MOVE_PRESSES_UP: &str = "Move the selected presses up a row";
+pub(crate) const KEY_MOVE_PRESSES_DOWN: &str = "Move the selected presses down a row";
+pub(crate) const KEY_STOP_RECORDING: &str = "Stop recording";
+pub(crate) const KEY_WHEN_ALWAYS: &str = "Live while recording too";
+pub(crate) const KEY_WHEN_NOT_RECORDING: &str = "Off while recording: the keys are the game's then";
+pub(crate) const KEY_WHEN_RECORDING: &str = "Only while recording";
+pub(crate) const KEY_WHEN_NOT_FRAME_BY_FRAME: &str = "Off while recording frame by frame, when the commit key steps";
+pub(crate) const KEY_SHADOWED_TIP: &str = "This key plays an input while recording, so recording takes it for the game: the shortcut works only when recording is off. Add Ctrl/Cmd or Alt to keep it.";
+pub(crate) const KEY_ADD_SHORTCUT_TIP: &str = "Add a shortcut: click, then press the keys (Escape cancels)";
+pub(crate) const SET_SHORTCUTS: &str = "Shortcuts";
+pub(crate) const SET_SHORTCUTS_ABOUT: &str = "Keys for the app's own actions, kept for this machine in [keyboard.shortcuts] in local.toml. Click a shortcut, then press the keys (Escape cancels); a shortcut given to one action leaves any other that had it. Escape and Enter in a dialog always close and confirm it.";
+pub(crate) const SET_DEFAULT_SHORTCUTS: &str = "Default shortcuts";
+pub(crate) const SET_DEFAULT_SHORTCUTS_TIP: &str = "Every shortcut back to what dj starts with";
+
 // ---- Recording ----
 
 pub(crate) const AT_THE_END_OF_THE: &str = "At the end of the segment: turn on Extend segment (Record menu) to record past it";
@@ -640,7 +669,7 @@ pub(crate) const BUSY_WAIT_FOR_THE_SEGMENT: &str = "Busy: wait for the segment t
 pub(crate) const PLAY_TO_RECORD_WHAT_YOU: &str = "play to record what you hold";
 pub(crate) const COMMIT_A_FRAME_WITH_THE: &str = "commit a frame with the commit key, step back with rewind";
 pub(crate) const RECORD_INPUTS: &str = "Record inputs";
-pub(crate) const RECORDING_CLICK_OR_PRESS_ESCAPE: &str = "Recording: click or press Escape to stop";
+pub(crate) const RECORDING_CLICK_TO_STOP: &str = "Recording: click to stop";
 
 // ---- The piano roll ----
 
@@ -680,9 +709,7 @@ pub(crate) const NEVER_SAVED_SO_THERE_IS: &str = "Never saved, so there is no fi
 pub(crate) const AT_THE_START_OF_A_TIP: &str = "At the start of a root segment";
 pub(crate) const PREVIOUS_MARKER_IN_THIS_SEGMENT_TIP: &str = "Previous marker in this segment";
 pub(crate) const NO_MARKER_BEFORE_THE_PLAYHEAD_TIP: &str = "No marker before the playhead in this segment";
-pub(crate) const STEP_BACK_LEFT_ARROW_TIP: &str = "Step back (left arrow)";
-pub(crate) const PLAY_PAUSE_SPACE_TIP: &str = "Play / pause (Space)";
-pub(crate) const STEP_FORWARD_RIGHT_ARROW_TIP: &str = "Step forward (right arrow)";
+pub(crate) const PLAY_PAUSE: &str = "Play / pause";
 pub(crate) const NEXT_MARKER_IN_THIS_SEGMENT_TIP: &str = "Next marker in this segment";
 pub(crate) const NO_MARKER_AFTER_THE_PLAYHEAD_TIP: &str = "No marker after the playhead in this segment";
 pub(crate) const AT_THE_END_OF_A_TIP: &str = "At the end of a segment with no children";

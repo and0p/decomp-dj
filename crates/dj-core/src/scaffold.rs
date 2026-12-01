@@ -30,7 +30,7 @@ pub struct InitRequest {
     pub core_build: Option<String>,
     /// Core options to set before the core's own values are recorded.
     pub options: BTreeMap<String, String>,
-    /// A symbol map to copy into `symbols/`.
+    /// A symbol map for the project to name (`InitPlan::symbols_place`).
     pub symbols: Option<PathBuf>,
     /// A first root segment, from power-on.
     pub segment: Option<FirstSegment>,
@@ -68,12 +68,11 @@ pub struct RegionNote {
 /// Where a new project's symbol map goes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SymbolsPlace {
-    /// Copied into `symbols/` under its own name: what `dj init --symbols` does.
-    Folder,
     /// Copied into the project's folder under this file name (`symbols_copy_path`).
     Copy(String),
     /// Used where it is: config.toml names it by its path from the project's folder
-    /// (`path_from`), so a map a build writes again is read as it is then.
+    /// (`path_from`), so a map a build writes again is read as it is then. What
+    /// `dj init --symbols` does.
     InPlace,
 }
 
@@ -214,9 +213,9 @@ pub fn propose_with(req: &InitRequest, profiles: ProfileLookup) -> Result<InitPl
         if !s.is_file() {
             bail!("the symbol map {} doesn't exist", s.display());
         }
-        let fname = s.file_name().ok_or_else(|| anyhow!("bad symbols path"))?;
         let format = crate::analysis::guess_format(s);
-        syms.push(SymbolsConfig { file: format!("symbols/{}", fname.to_string_lossy()), format: format.into(), rom_header: None, region: None, cpu_base: None });
+        // As given until `write`, which names it by where it is from the project's folder.
+        syms.push(SymbolsConfig { file: s.to_string_lossy().replace('\\', "/"), format: format.into(), rom_header: None, region: None, cpu_base: None });
     }
 
     let run = |options: &BTreeMap<String, String>| {
@@ -296,7 +295,7 @@ pub fn propose_with(req: &InitRequest, profiles: ProfileLookup) -> Result<InitPl
         cache,
         compare: vec![],
     };
-    Ok(InitPlan { dir, rom: req.rom.clone(), core: core_path, core_chosen_for, segment: req.segment.clone(), symbols: req.symbols.clone(), symbols_place: SymbolsPlace::Folder, copy_rom: None, gitignore: true, config, connector: p.connector, regions: p.regions, console: profile.map(|c| c.console), notes, controllers })
+    Ok(InitPlan { dir, rom: req.rom.clone(), core: core_path, core_chosen_for, segment: req.segment.clone(), symbols: req.symbols.clone(), symbols_place: SymbolsPlace::InPlace, copy_rom: None, gitignore: true, config, connector: p.connector, regions: p.regions, console: profile.map(|c| c.console), notes, controllers })
 }
 
 /// The core dj would make a ROM's project with, and whether it is on this machine.
@@ -565,17 +564,15 @@ impl InitPlan {
                     copy_to(dest)?;
                     dest.file_name().unwrap_or_default().to_string_lossy().into_owned()
                 }
-                (SymbolsPlace::InPlace, _) => path_from(dir, map)?,
-                _ => {
-                    let fname = map.file_name().ok_or_else(|| anyhow!("bad symbols path"))?;
-                    std::fs::create_dir_all(dir.join("symbols"))?;
-                    copy_to(&dir.join("symbols").join(fname))?;
-                    format!("symbols/{}", fname.to_string_lossy())
-                }
+                _ => path_from(dir, map)?,
             };
             if let Some(entry) = config.symbols.first_mut() {
                 entry.file = file;
             }
+        }
+        // The ROM's name is the copy's: the file the project's folder has.
+        if let Some(name) = copy.as_ref().and_then(|c| c.file_name()) {
+            config.rom.file = name.to_string_lossy().into_owned();
         }
         let path = dir.join("config.toml");
         std::fs::write(&path, toml::to_string_pretty(&config)?)?;

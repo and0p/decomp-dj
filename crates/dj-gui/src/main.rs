@@ -27,6 +27,7 @@ mod cov;
 mod dialogs;
 mod edit;
 mod jobs;
+mod keys;
 mod menu;
 mod new_project;
 mod settings;
@@ -132,9 +133,16 @@ fn ending_sig(r: &dj_core::format::Segment) -> Option<String> {
     })
 }
 
-/// Starts recording a pass of `id` from the core's current state, its frame 0.
-fn start_pass(s: &mut Session, col: &Project, id: &str, start_frame: u64) -> Result<Recorder> {
-    s.begin(col, id, start_frame, &PlayOptions { record: true, ..Default::default() })
+/// Starts a pass of `id` from the core's current state, its frame 0. `record`: it gathers
+/// coverage and stores snapshots for the database (off in light playback, where the pass
+/// only reaches the segment's hashes).
+fn start_pass(s: &mut Session, col: &Project, id: &str, start_frame: u64, record: bool) -> Result<Recorder> {
+    s.begin(col, id, start_frame, &PlayOptions { record, ..Default::default() })
+}
+
+/// `[gui] light_playback` of the project's local.toml.
+fn light_playback(col: &Project) -> bool {
+    col.load_local().ok().and_then(|l| l.gui).and_then(|g| g.light_playback) == Some(true)
 }
 
 impl Playback {
@@ -215,7 +223,7 @@ struct Dialogs {
     chain: Option<(String, bool)>,
     frame: Option<FrameDialog>,
     /// File > Keyboard mapping…
-    mapping: Option<record::MappingDialog>,
+    mapping: Option<keys::KeymapEditor>,
     /// A comparison core that failed to load: the message for its dialog.
     compare: Option<String>,
 }
@@ -282,6 +290,8 @@ struct PlayState {
     end_mode: EndMode,
     /// Pause playback when a segment records an ending that differs from its saved file.
     stop_on_changed: bool,
+    /// Light playback (`[gui] light_playback`), as of the last segment entered.
+    light: bool,
     /// Sticky children: remember the deepest segment visited on the selected chain.
     /// The deepest segment visited on the current chain (tracked even while sticky is off).
     sticky_tip: Option<String>,
@@ -297,6 +307,7 @@ impl Default for PlayState {
             speed: 3,
             end_mode: EndMode::Next,
             stop_on_changed: false,
+            light: false,
             sticky_tip: None,
             route: vec![],
             route_target: None,
@@ -417,8 +428,9 @@ struct RecState {
     recording: bool,
     /// The Record dropdown's options (`[record]` in .local/local.toml).
     cfg: record::Settings,
-    /// Keys for the controller being recorded (`[keyboard]` in .local/local.toml).
-    bindings: record::Bindings,
+    /// Every key the GUI acts on: the recorded controller's, and the shortcuts (`[keyboard]`
+    /// in .local/local.toml).
+    keymap: keys::Keymap,
     /// The current recording pass has made its undo step. A pass runs from Record on to
     /// off, or over one held commit or rewind.
     pass: bool,
@@ -437,7 +449,7 @@ impl Default for RecState {
         RecState {
             recording: false,
             cfg: record::Settings::default(),
-            bindings: record::Bindings::default(),
+            keymap: keys::Keymap::default(),
             pass: false,
             live: false,
             hold: None,
@@ -985,18 +997,18 @@ impl eframe::App for App {
         let (controls, port) = (self.controls(), self.rec.cfg.port);
         if let Some(d) = &mut self.dlg.mapping {
             match d.show(&ctx, &controls, port) {
-                Some(record::MappingResult::Save(b)) => {
-                    self.rec.bindings = b;
+                Some(keys::MappingResult::Save(b)) => {
+                    self.rec.keymap = b;
                     self.dlg.mapping = None;
                     if let Some(col) = &self.col {
                         let mut local = col.load_local().unwrap_or_default();
-                        local.keyboard = Some(self.rec.bindings.to_local());
+                        local.keyboard = Some(self.rec.keymap.to_local());
                         if let Err(e) = col.save_local(&local) {
                             self.error(e);
                         }
                     }
                 }
-                Some(record::MappingResult::Cancel) => self.dlg.mapping = None,
+                Some(keys::MappingResult::Cancel) => self.dlg.mapping = None,
                 None => {}
             }
         }

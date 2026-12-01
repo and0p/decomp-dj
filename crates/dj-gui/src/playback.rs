@@ -28,6 +28,28 @@ impl App {
         }
     }
 
+    /// Emulation > Light playback: kept in this machine's local.toml. The pass under way
+    /// is ended either way (what it stored so far is kept), so the change holds from the
+    /// frame shown; coverage counts again from here when it is turned off.
+    pub(crate) fn set_light_playback(&mut self, on: bool) {
+        let Some(col) = &self.col else { return };
+        let mut local = col.load_local().unwrap_or_default();
+        local.gui.get_or_insert_with(Default::default).light_playback = on.then_some(true);
+        if let Err(e) = col.save_local(&local) {
+            self.error(e);
+            return;
+        }
+        self.play.light = on;
+        if let (Some(s), Some(pb)) = (&mut self.session, &mut self.pb) {
+            if let Some(rec) = pb.rec.take() {
+                if let Err(e) = s.keep_snapshots(rec) {
+                    self.error(e);
+                }
+            }
+        }
+        self.coverage_restart_live();
+    }
+
     /// The core is at frame 0 of `id`: set up playback there.
     pub(crate) fn begin_playback(&mut self, id: &str, start_frame: u64) -> Result<()> {
         self.end_pass();
@@ -35,7 +57,8 @@ impl App {
         let r = &col.segments[id];
         let frames = r.frames().unwrap_or(0);
         let checkpoints = r.checkpoints().unwrap_or_default().into_iter().collect();
-        let rec = start_pass(s, col, id, start_frame)?;
+        self.play.light = crate::light_playback(col);
+        let rec = start_pass(s, col, id, start_frame, !self.play.light)?;
         let snap = s.snapshot()?;
         let start_hash = rec.start_hash.clone();
         // Keep the start state in the database too, so the next visit starts here directly.
@@ -222,7 +245,7 @@ impl App {
                 // A whole pass from frame 0: write it to the database (the end state too,
                 // where every child starts).
                 pb.end_hash = Some(s.finish(col, rec)?.end_hash);
-                recorded = s.cache.is_some();
+                recorded = s.cache.is_some() && !self.play.light;
             } else {
                 let h = s.state_hash(col)?;
                 // The end state is where every child starts: keep it in the database.
@@ -378,7 +401,7 @@ impl App {
                 }
                 if k == 0 {
                     // Back at the start: record a new pass.
-                    pb.rec = Some(start_pass(s, col, &id, pb.start_frame)?);
+                    pb.rec = Some(start_pass(s, col, &id, pb.start_frame, !self.play.light)?);
                 } else {
                     s.restore_inputs(col, &id, k)?;
                 }
@@ -737,7 +760,7 @@ impl App {
                 }
             }
         }
-        let rec = start_pass(s, col, child, start_frame)?;
+        let rec = start_pass(s, col, child, start_frame, !self.play.light)?;
         let start_hash = Some(rec.start_hash.clone());
         let snap = s.snapshot()?;
         let r = &col.segments[child];

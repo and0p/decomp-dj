@@ -608,8 +608,11 @@ impl App {
         // cleared every screen refresh, so they say what ran since the last one (the glow),
         // and are OR'd into `live.prg` for everything since the segment started. Clearing is
         // safe for the pass being recorded: it gathers the flags after every frame.
-        if let Some(flags) = dj_core::parity::take_code_flags(&mut s.core) {
-            self.cov.absorb(&flags, now);
+        // Not in light playback: reading them is a pass over the whole region every refresh.
+        if !self.play.light {
+            if let Some(flags) = dj_core::parity::take_code_flags(&mut s.core) {
+                self.cov.absorb(&flags, now);
+            }
         }
         self.cov.live.flash.retain(|_, t| now - *t < FLASH_SECS);
         self.cov.live.glow.retain(|_, t| now - *t < GLOW_SECS);
@@ -862,10 +865,9 @@ impl App {
             if let Some(f) = rfd::FileDialog::new().set_title(t::CHOOSE_A_SYMBOL_MAP).pick_file() {
                 let r = self.col.as_mut().map(|c| c.add_symbol_map(&f));
                 match r {
-                    Some(Ok((e, copied))) => {
+                    Some(Ok(e)) => {
                         self.coverage_stale();
-                        let how = if copied { t::COPIED_INTO_THE_PROJECT } else { "" };
-                        self.info(format!("Added symbol map {} ({}){how}", e.file, e.format));
+                        self.info(format!("Added symbol map {} ({})", e.file, e.format));
                     }
                     Some(Err(e)) => self.error(format!("Could not add the symbol map: {e:#}")),
                     None => {}

@@ -5,7 +5,8 @@
 //! the file. Saving changes the files a key at a time (`dj_core::tomlfile`), so what was
 //! typed into them by hand stays.
 
-use crate::record::{self, Slot};
+use crate::keys::{self, key_cell, Slot};
+use crate::record;
 use crate::strings as t;
 use crate::App;
 use dj_core::controls::{control_from_name, control_name};
@@ -38,7 +39,7 @@ struct Def {
 
 /// The sections, and the table in config.toml each one's comment sits on (none: its settings
 /// come from more than one table or from the top of the file, or are this machine's own).
-const SECTIONS: [(&str, Option<&[&str]>); 13] = [
+const SECTIONS: [(&str, Option<&[&str]>); 14] = [
     (t::SET_PROJECT, None),
     (t::SET_ROM_SECTION, Some(&["rom"])),
     (t::SET_CORE_SECTION, Some(&["core"])),
@@ -52,6 +53,7 @@ const SECTIONS: [(&str, Option<&[&str]>); 13] = [
     (t::SET_CORE_OPTIONS, Some(&["core", "options"])),
     (t::SET_COMPARE, Some(&["compare"])),
     (t::SET_DECODERS, Some(&["decoders"])),
+    (t::SET_SHORTCUTS, None),
 ];
 
 /// The section of `[[compare]]`: an entry per comparison core, by name.
@@ -59,6 +61,10 @@ const COMPARE: usize = 11;
 
 /// The section of `[[ports]]` and the keys that play their inputs.
 const CONTROLLERS: usize = 8;
+
+/// The GUI's shortcuts (`[keyboard.shortcuts]` in local.toml): this machine's, whatever the
+/// project.
+const SHORTCUTS: usize = 13;
 
 /// The section of `[core.options]`: its rows are the options the core has and the files set.
 const OPTIONS: usize = 10;
@@ -71,12 +77,12 @@ type CoreOptions = std::collections::BTreeMap<String, (String, Vec<String>)>;
 const LOCAL_ONLY: [usize; 3] = [5, 6, 7];
 
 /// The order the sections are listed in.
-const ORDER: [usize; 13] = [0, 1, 2, OPTIONS, 8, 3, 9, COMPARE, 12, 4, 5, 6, 7];
+const ORDER: [usize; 14] = [0, 1, 2, OPTIONS, 8, 3, 9, COMPARE, 12, 4, 5, 6, 7, SHORTCUTS];
 
 /// The entries of the list of sections. Project also shows the ROM's and the core's
 /// settings, each under its own heading (and with its own comment); Local, the last, shows
-/// the three sections that are this machine's own.
-const LISTED: [usize; 9] = [0, OPTIONS, 8, 3, 9, COMPARE, 12, 4, LOCAL_ONLY[0]];
+/// the three sections that are this machine's own; Shortcuts are this machine's too.
+const LISTED: [usize; 10] = [0, OPTIONS, 8, 3, 9, COMPARE, 12, 4, LOCAL_ONLY[0], SHORTCUTS];
 
 /// A listed section's name in the list.
 fn listed_name(section: usize) -> &'static str {
@@ -85,7 +91,7 @@ fn listed_name(section: usize) -> &'static str {
 
 /// The sections a listed one shows.
 fn shown_with(section: usize) -> &'static [usize] {
-    const EACH: [usize; 13] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    const EACH: [usize; 14] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
     match section {
         0 => &[0, 1, 2],
         5 => &LOCAL_ONLY,
@@ -301,6 +307,7 @@ static DEFS: &[Def] = &[
     def(5, &["database"], Kind::Bool, false, t::SET_TIP_DATABASE),
     def(5, &["max_memory_mb"], Kind::Number, false, t::SET_TIP_MAX_MEMORY),
     def(5, &["gui", "hide_snapshot_warning"], Kind::Bool, false, t::SET_TIP_HIDE_SNAPSHOT_WARNING),
+    def(5, &["gui", "light_playback"], Kind::Bool, false, t::SET_TIP_LIGHT_PLAYBACK),
     def(6, &["record", "frame_by_frame"], Kind::Bool, false, t::SET_TIP_RECORD_FRAME_BY_FRAME),
     def(6, &["record", "rewind_clears"], Kind::Bool, false, t::SET_TIP_RECORD_REWIND_CLEARS),
     def(6, &["record", "overwrite"], Kind::Bool, false, t::SET_TIP_RECORD_OVERWRITE),
@@ -544,13 +551,16 @@ pub(crate) struct Settings {
     core_inputs: Vec<(InputKey, String)>,
     /// `[keyboard]` in local.toml: the keys that play inputs while recording, as the form
     /// has them, with the one waiting for a key press. One set, for whichever port records.
-    keys: record::MappingDialog,
+    pub(crate) keys: keys::KeymapEditor,
     /// As the file has them.
-    keys_orig: record::Bindings,
+    keys_orig: keys::Keymap,
     /// One per entry of `LISTS`.
     lists: Vec<ListState>,
     /// `[[compare]]`.
     compare: CompareState,
+    /// The comparison core that is loaded (Compare > Comparison core), by its entry's name,
+    /// and what it says of its options: that entry's options are menus.
+    compare_core: Option<(String, CoreOptions)>,
     /// A section's comment in config.toml: as the file has it, as the form has it, and
     /// whether the file has the table to carry one.
     section_comments: Vec<(String, String, bool)>,
@@ -624,8 +634,8 @@ impl Settings {
             })
             .collect();
         let keyboard = local.get(&["keyboard"]).and_then(|v| v.try_into::<dj_core::project::KeyboardLocal>().ok());
-        let keys_orig = record::Bindings::from_local(keyboard.as_ref());
-        Settings { cells, options, core_known: false, core_inputs: vec![], keys: record::MappingDialog::new(&keys_orig), keys_orig, lists, compare: CompareState::load(config, local), section_comments, section: 0, search: String::new(), editing: None, failed: None, note: None, root: std::path::PathBuf::new(), asking: None }
+        let keys_orig = keys::Keymap::from_local(keyboard.as_ref());
+        Settings { cells, options, core_known: false, core_inputs: vec![], keys: keys::KeymapEditor::new(&keys_orig), keys_orig, lists, compare: CompareState::load(config, local), compare_core: None, section_comments, section: 0, search: String::new(), editing: None, failed: None, note: None, root: std::path::PathBuf::new(), asking: None }
     }
 
     /// What the loaded core says of its options: the options the files don't set get rows
@@ -687,7 +697,10 @@ impl Settings {
                 }
             }
         }
-        if section.is_none_or(|s| s == CONTROLLERS) && self.keys.draft != self.keys_orig {
+        if section.is_none_or(|s| s == CONTROLLERS) && !self.keys.draft.game_eq(&self.keys_orig) {
+            p.changes += 1;
+        }
+        if section.is_none_or(|s| s == SHORTCUTS) && self.keys.draft.shortcuts != self.keys_orig.shortcuts {
             p.changes += 1;
         }
         if section.is_none_or(|s| s == COMPARE) {
@@ -804,11 +817,17 @@ impl App {
         match Settings::load(&root) {
             Ok(mut s) => {
                 s.set_core_options(&core);
+                s.compare_core = self.compare_core_options();
                 s.core_inputs = self.session.as_ref().map(|s| s.core.input_names()).unwrap_or_default();
                 self.dlg.settings = Some(s);
             }
             Err(e) => self.error(format!("Could not read the project's settings: {e:#}")),
         }
+    }
+
+    /// The loaded comparison core's name and options, when it declared any.
+    fn compare_core_options(&self) -> Option<(String, CoreOptions)> {
+        self.cmp.core.as_ref().map(|c| (c.name.clone(), c.core.option_choices())).filter(|(_, o)| !o.is_empty())
     }
 
     /// The settings at Controllers, where the keys for recording are.
@@ -822,29 +841,7 @@ impl App {
     pub(crate) fn settings_window(&mut self, ctx: &egui::Context) {
         let Some(mut d) = self.dlg.settings.take() else { return };
         let Some(root) = self.col.as_ref().map(|c| c.root.clone()) else { return };
-        // A key pressed while a key cell waits goes to that cell. Escape stops the wait and
-        // binds nothing: it is never a key for an input.
-        if let Some(slot) = d.keys.waiting {
-            let pressed = ctx.input_mut(|i| {
-                let mut got = None;
-                i.events.retain(|e| match e {
-                    egui::Event::Key { key, pressed: true, repeat: false, .. } if got.is_none() => {
-                        got = Some(*key);
-                        false
-                    }
-                    _ => true,
-                });
-                got
-            });
-            match pressed {
-                Some(egui::Key::Escape) => d.keys.waiting = None,
-                Some(key) => {
-                    d.keys.assign(slot, Some(key));
-                    d.keys.waiting = None;
-                }
-                None => {}
-            }
-        }
+        // A key cell waiting for a press has the keyboard (App::shortcuts gives it the key).
         let pending = d.pending_in(None);
         if pending.changes == 0 {
             d.asking = None;
@@ -942,7 +939,7 @@ impl App {
                             section_ui(ui, &mut d, *section);
                         }
                     } else {
-                        let hits: Vec<usize> = ORDER.into_iter().filter(|s| DEFS.iter().any(|def| def.section == *s && matches(def, &query)) || LISTS.iter().any(|l| l.section == *s && list_matches(l, &query)) || (*s == OPTIONS && d.options.iter().any(|o| option_matches(o, &query))) || (*s == COMPARE && compare_matches(&d.compare, &query))).collect();
+                        let hits: Vec<usize> = ORDER.into_iter().filter(|s| DEFS.iter().any(|def| def.section == *s && matches(def, &query)) || LISTS.iter().any(|l| l.section == *s && list_matches(l, &query)) || (*s == OPTIONS && d.options.iter().any(|o| option_matches(o, &query))) || (*s == COMPARE && compare_matches(&d.compare, &query)) || (*s == SHORTCUTS && keys::any_shortcut_matches(&query))).collect();
                         if hits.is_empty() {
                             ui.label(RichText::new(t::SET_NOTHING_FOUND).weak());
                         }
@@ -1006,6 +1003,7 @@ impl App {
                     Ok(mut fresh) => {
                         fresh.set_core_options(&self.session.as_ref().map(|s| s.core.option_choices()).unwrap_or_default());
                         fresh.core_inputs = std::mem::take(&mut d.core_inputs);
+                        fresh.compare_core = d.compare_core.take();
                         fresh.section = d.section;
                         fresh.search = std::mem::take(&mut d.search);
                         for (list, old) in fresh.lists.iter_mut().zip(&d.lists) {
@@ -1093,6 +1091,10 @@ fn section_ui(ui: &mut egui::Ui, d: &mut Settings, section: usize) {
     }
     if section == COMPARE {
         compare_ui(ui, d);
+        return;
+    }
+    if section == SHORTCUTS {
+        keys::shortcuts_ui(ui, &mut d.keys, &query);
         return;
     }
     // A section of this machine's own settings shows config.toml's cell only where that
@@ -1466,7 +1468,7 @@ fn set_hidden(row: &mut Row, control: InputKey, hide: bool) {
 /// that stays; inside, its number and device, then a table of its inputs: what the core calls
 /// each, the project's label for it, whether the piano roll shows it, and the key that
 /// plays it while recording.
-fn ports_ui(ui: &mut egui::Ui, rows: &mut Vec<Row>, side: Side, li: usize, core: &[(InputKey, String)], core_known: bool, keys: &mut record::MappingDialog) {
+fn ports_ui(ui: &mut egui::Ui, rows: &mut Vec<Row>, side: Side, li: usize, core: &[(InputKey, String)], core_known: bool, keys: &mut keys::KeymapEditor) {
     let cols = LISTS[li].cols;
     ui.label(RichText::new(if core_known { t::SET_PORTS_NOTE } else { t::SET_PORTS_NO_CORE }).weak().small());
     let mut remove = None;
@@ -1542,6 +1544,67 @@ fn ports_ui(ui: &mut egui::Ui, rows: &mut Vec<Row>, side: Side, li: usize, core:
     }
 }
 
+/// The value an options cell (`Kind::Map`, chips of `NAME=value`) has for an option.
+fn chip_get(cell: &Cell, name: &str) -> Option<String> {
+    cell.value.as_ref()?.as_array()?.iter().filter_map(|x| x.as_str()?.split_once('=')).find(|(n, _)| n.trim() == name).map(|(_, v)| v.trim().to_string())
+}
+
+/// Sets or clears an option in an options cell, where it was among the others.
+fn chip_set(cell: &mut Cell, name: &str, value: Option<&str>) {
+    let mut chips: Vec<String> = cell.value.as_ref().and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+    let at = chips.iter().position(|c| c.split_once('=').is_some_and(|(n, _)| n.trim() == name));
+    match (at, value) {
+        (Some(i), Some(v)) => chips[i] = format!("{name}={v}"),
+        (Some(i), None) => {
+            chips.remove(i);
+        }
+        (None, Some(v)) => chips.push(format!("{name}={v}")),
+        (None, None) => {}
+    }
+    cell.value = (!chips.is_empty()).then(|| toml::Value::Array(chips.into_iter().map(toml::Value::String).collect()));
+}
+
+/// A comparison core's options as menus of the values the loaded core takes: a row per
+/// option the core has or a file sets, kept in the entry's options cells.
+fn compare_options_ui(ui: &mut egui::Ui, i: usize, shared: bool, cells: &mut [Cell; 2], core: &CoreOptions, cell_width: f32) {
+    let mut names: std::collections::BTreeSet<String> = core.keys().cloned().collect();
+    for cell in cells.iter() {
+        names.extend(cell.value.as_ref().and_then(|v| v.as_array()).into_iter().flatten().filter_map(|x| x.as_str()?.split_once('=')).map(|(n, _)| n.trim().to_string()));
+    }
+    for (n, name) in names.iter().enumerate() {
+        let known = core.get(name);
+        let label = RichText::new(format!("  {name}")).monospace().small();
+        ui.label(if known.is_some() { label } else { label.weak() }).on_hover_text(match known {
+            Some((default, _)) => format!("The core's default: {default}"),
+            None => t::SET_OPTION_UNREAD.to_string(),
+        });
+        ui.horizontal(|ui| {
+            for side in [Side::Project, Side::Local] {
+                // One option of the cell, as a cell of its own for the menu and its mark.
+                let orig = cells[side as usize].orig.as_ref().and_then(|t| t.get(name)).cloned();
+                let mut one = Cell { value: chip_get(&cells[side as usize], name).map(toml::Value::String), orig, ..Cell::default() };
+                let was = one.value.clone();
+                let unset = match side {
+                    Side::Project => t::SET_CORE_DEFAULT,
+                    Side::Local if shared => side.unset(),
+                    Side::Local => t::SET_CORE_DEFAULT,
+                };
+                let values = known.map(|(_, v)| v.as_slice()).unwrap_or_default();
+                let kind = if values.is_empty() { Kind::Text } else { Kind::Choice(&[]) };
+                if kind == Kind::Text {
+                    one.text = was.as_ref().and_then(|v| v.as_str()).unwrap_or_default().to_string();
+                }
+                ui.add_enabled_ui(shared || side == Side::Local, |ui| cell_ui_with(ui, kind, false, (300 + i, n, 0), side, unset, cell_width, &mut one, values));
+                let now = one.now(kind).ok().flatten();
+                if now != was {
+                    chip_set(&mut cells[side as usize], name, now.as_ref().and_then(|v| v.as_str()));
+                }
+                ui.add_space(18.0);
+            }
+        });
+    }
+}
+
 /// `[[compare]]`: each comparison core a section that opens, its name on the line that stays;
 /// inside, a row per key with the project's cell and this machine's.
 fn compare_ui(ui: &mut egui::Ui, d: &mut Settings) {
@@ -1549,7 +1612,10 @@ fn compare_ui(ui: &mut egui::Ui, d: &mut Settings) {
     let CELL = cell_width(ui);
     ui.label(RichText::new(t::SET_COMPARE_NOTE).weak().small());
     let mut remove = None;
+    let loaded = d.compare_core.clone();
     for (i, entry) in d.compare.entries.iter_mut().enumerate() {
+        // The loaded core is this entry, by the name the files have for it.
+        let core = loaded.as_ref().filter(|(name, _)| *name == entry.name.trim()).map(|(_, o)| o);
         ui.add_space(4.0);
         let id = ui.make_persistent_id(("settings_compare", i));
         let state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true);
@@ -1566,6 +1632,12 @@ fn compare_ui(ui: &mut egui::Ui, d: &mut Settings) {
             for (c, ((key, kind, tip), cells)) in COMPARE_KEYS.iter().zip(&mut entry.cells).enumerate() {
                 ui.add_space(3.0);
                 ui.label(RichText::new(*key).monospace()).on_hover_text(*tip);
+                if *key == "options" {
+                    if let Some(core) = core {
+                        compare_options_ui(ui, i, shared, cells, core, CELL);
+                        continue;
+                    }
+                }
                 ui.horizontal(|ui| {
                     for side in [Side::Project, Side::Local] {
                         // An entry of this machine's alone has nothing in the project.
@@ -1580,6 +1652,9 @@ fn compare_ui(ui: &mut egui::Ui, d: &mut Settings) {
                         }
                     }
                 });
+            }
+            if core.is_none() {
+                ui.label(RichText::new(t::SET_COMPARE_OPTIONS_NOT_LOADED).weak().small());
             }
             if !entry.extra[0].is_empty() || !entry.extra[1].is_empty() {
                 let keys: Vec<&str> = entry.extra.iter().flat_map(|t| t.keys().map(String::as_str)).collect();
@@ -1698,30 +1773,11 @@ fn list_ui(ui: &mut egui::Ui, d: &mut Settings, li: usize) {
             key_cell(ui, keys, Slot::Commit);
             ui.label(t::SET_KEY_REWIND).on_hover_text(t::REWIND_FRAME_BY_FRAME);
             key_cell(ui, keys, Slot::Rewind);
-            if ui.add_enabled(keys.draft != record::Bindings::default(), egui::Button::new(t::SET_DEFAULT_KEYS)).on_hover_text(t::SET_DEFAULT_KEYS_TIP).clicked() {
-                keys.draft = record::Bindings::default();
+            if ui.add_enabled(!keys.draft.game_eq(&keys::Keymap::default()), egui::Button::new(t::SET_DEFAULT_KEYS)).on_hover_text(t::SET_DEFAULT_KEYS_TIP).clicked() {
+                keys.draft.default_game();
                 keys.waiting = None;
             }
         });
-    }
-}
-
-/// A key that plays an input (or commits, or rewinds): click it, then press the key. The
-/// small button beside it takes the key off.
-fn key_cell(ui: &mut egui::Ui, keys: &mut record::MappingDialog, slot: Slot) {
-    let waiting = keys.waiting == Some(slot);
-    let key = keys.get(slot);
-    let text = match (waiting, key) {
-        (true, _) => RichText::new(t::PRESS_A_KEY),
-        (false, Some(k)) => RichText::new(k.name()),
-        (false, None) => RichText::new(t::SET_KEY_NONE).weak(),
-    };
-    if ui.add(egui::Button::new(text).min_size(egui::vec2(96.0, 0.0)).selected(waiting)).on_hover_text(t::SET_KEY_TIP).clicked() {
-        keys.waiting = (!waiting).then_some(slot);
-    }
-    if ui.add_enabled(key.is_some(), egui::Button::new("x").small()).on_hover_text(t::NO_KEY_TIP).clicked() {
-        keys.assign(slot, None);
-        keys.waiting = None;
     }
 }
 
@@ -1768,7 +1824,7 @@ mod tests {
     #[test]
     fn every_section_has_settings() {
         for s in 0..SECTIONS.len() {
-            assert!(s == OPTIONS || s == COMPARE || DEFS.iter().any(|d| d.section == s) || LISTS.iter().any(|l| l.section == s), "{}", SECTIONS[s].0);
+            assert!(s == OPTIONS || s == COMPARE || s == SHORTCUTS || DEFS.iter().any(|d| d.section == s) || LISTS.iter().any(|l| l.section == s), "{}", SECTIONS[s].0);
         }
         // Every section is reached from the list of sections, once.
         let mut reached: Vec<usize> = LISTED.iter().flat_map(|s| shown_with(*s).iter().copied()).collect();
@@ -1929,14 +1985,14 @@ mod tests {
         let mut local = TomlFile::parse(Path::new("local.toml"), LOCAL).unwrap();
         let mut s = Settings::from_files(&config, &local);
         // No [keyboard] in the file: the keys dj starts with, and nothing to save.
-        assert_eq!(s.keys.draft, record::Bindings::default());
+        assert_eq!(s.keys.draft, keys::Keymap::default());
         assert_eq!(s.pending_in(None), Pending::default());
 
         s.lists[0].rows[0].as_mut().unwrap()[0].cells[4].value = Some(true.into());
         // K was A's key: on L2 it leaves A.
         let (a, l2) = (record::control_id(control_from_name(0, "A").unwrap()).unwrap(), record::control_id(control_from_name(0, "L2").unwrap()).unwrap());
-        s.keys.assign(Slot::Button(l2), Some(egui::Key::K));
-        assert_eq!((s.keys.get(Slot::Button(a)), s.keys.get(Slot::Button(l2))), (None, Some(egui::Key::K)));
+        s.keys.assign(Slot::Button(l2), Some((egui::Key::K, egui::Modifiers::NONE)));
+        assert_eq!((s.keys.key(Slot::Button(a)), s.keys.key(Slot::Button(l2))), (None, Some(egui::Key::K)));
         assert_eq!(s.pending_in(Some(CONTROLLERS)).changes, 2);
         s.apply(&mut config, &mut local).unwrap();
         assert!(config.text().contains("[[ports]]\nport = 1\ndevice = \"JOYPAD\"\nhidden = true\n"), "{}", config.text());
@@ -2013,6 +2069,17 @@ mod tests {
         dj_core::project::check_settings(&config.text(), &local.text()).unwrap();
         let s = Settings::from_files(&config, &local);
         assert_eq!((s.compare.entries[0].cells[1][0].text.as_str(), s.pending_in(None)), ("false", Pending::default()));
+
+        // An option of the cell, as the menus set and clear it.
+        let mut cell = s.compare.entries[0].cells[4][0].clone();
+        assert_eq!((chip_get(&cell, "fast").as_deref(), chip_get(&cell, "region").as_deref(), chip_get(&cell, "none")), (Some("1"), Some("pal"), None));
+        chip_set(&mut cell, "fast", Some("0"));
+        chip_set(&mut cell, "video", Some("ntsc"));
+        chip_set(&mut cell, "region", None);
+        assert_eq!(cell.value, Some(toml::Value::Array(vec!["fast=0".into(), "video=ntsc".into()])));
+        chip_set(&mut cell, "fast", None);
+        chip_set(&mut cell, "video", None);
+        assert_eq!(cell.now(Kind::Map), Ok(None));
 
         // A core of this machine's alone: all of it in local.toml, nothing in the project.
         let mut s = Settings::from_files(&config, &local);

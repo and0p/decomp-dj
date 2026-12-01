@@ -62,7 +62,7 @@ impl App {
                             s.restore_inputs(col, q, 0)?;
                             // Frames since power-on at this ancestor's start.
                             let at = start_frame - (total - done);
-                            rec = Some(start_pass(s, col, q, at)?);
+                            rec = Some(start_pass(s, col, q, at, true)?);
                         }
                         match &mut rec {
                             Some(r) => { s.advance(col, r, false)?; }
@@ -150,7 +150,7 @@ impl App {
                             // from its parent. It has to be the state the playback started
                             // from: an edit above can have changed where the parent ends.
                             let id = pb.id.clone();
-                            let rec = start_pass(s, col, &id, pb.start_frame)?;
+                            let rec = start_pass(s, col, &id, pb.start_frame, true)?;
                             if pb.start_hash.as_ref() != Some(&rec.start_hash) {
                                 self.info(t::NO_PRE_ROLL_THE_SEGMENT);
                                 self.preroll_abandon(to, None);

@@ -76,7 +76,7 @@ Below the picture, left to right:
 
 Record mode writes what you hold on the keyboard into the piano roll. It is a mode you switch on and off with the record button (or Escape to stop), separate from playing or paused: switching it on doesn't start playback. While it is on, the button is red with a white circle, the transport and the roll's ruler are tinted red and the picture has a red frame. It is off on an agent's read-only draft.
 
-**Keys.** File > Keyboard mapping… (also in the ▾ menu) sets a key for each button of the controller being recorded (listed by the core's or the project's names for them, with libretro's in brackets), and the two recording keys, Commit (frame by frame only) and Rewind. Click a key, then press the new one. The defaults are WASD for the d-pad, J = B, K = A, U = Select, I = Start, Space = Commit and Backspace = Rewind; X, Y, L and R have no key until you give them one. **Sticks:** below the buttons the dialog lists the four directions of each stick the controller has (by the project's names for them where it has any, such as the N64's C buttons). A key on a direction pushes the stick all the way that way while it is held, and two keys on one stick give a diagonal; with both keys of one axis held, right and down win. A stick with a key on it records like a button: with Overwrite all inputs on, a frame recorded with the key up lets the stick go on that frame. A stick with no key keeps whatever values it has. The keys are saved per machine in `[keyboard]` in `.local/local.toml`. While recording, these keys go to the game: the GUI's own single-key shortcuts (arrows, Home, End, E, Enter, the roll's Delete) are off, and only Escape, Space as play/pause in real time, and Ctrl/Cmd shortcuts such as undo and save stay live.
+**Keys.** File > Keyboard mapping… (also in the ▾ menu) sets a key for each button of the controller being recorded (listed by the core's or the project's names for them, with libretro's in brackets), and the two recording keys, Commit (frame by frame only) and Rewind. Click a key, then press the new one. The defaults are WASD for the d-pad, J = B, K = A, U = Select, I = Start, Space = Commit and Backspace = Rewind; X, Y, L and R have no key until you give them one. **Sticks:** below the buttons the dialog lists the four directions of each stick the controller has (by the project's names for them where it has any, such as the N64's C buttons). A key on a direction pushes the stick all the way that way while it is held, and two keys on one stick give a diagonal; with both keys of one axis held, right and down win. A stick with a key on it records like a button: with Overwrite all inputs on, a frame recorded with the key up lets the stick go on that frame. A stick with no key keeps whatever values it has. The keys are saved per machine in `[keyboard]` in `.local/local.toml`. While recording, these keys go to the game: the GUI's own shortcuts that only make sense when not recording (stepping, Home, End, E, Enter, the roll's Delete) are off, and Stop recording (Escape), play/pause in real time, and the Ctrl/Cmd shortcuts such as undo and save stay live ([Keyboard](#keyboard)).
 
 **Options** (the ▾ beside the record button, saved in `[record]` in `.local/local.toml`):
 
@@ -93,6 +93,31 @@ Record mode writes what you hold on the keyboard into the piano roll. It is a mo
 **Rewind in real time.** Rewind works the same way while recording in real time: it pauses, steps back one frame (or keeps going back at the playback speed while held), clearing as it goes if set, and when it is let go recording carries on forward from there if it was playing.
 
 **Undo and hashes.** One recording pass is one undo step: from Record on to off in real time (a rewind starts a new step), or one press or hold of Commit or Rewind frame by frame. Recording is an edit like any other: the segment loses its end hash and later checkpoints, and turns dirty until it is played to its end. Playback isn't paused for it ([return to the edit](editing.md#return-to-the-edit) doesn't apply while recording).
+
+## Keyboard
+
+Every key the GUI acts on is in one keymap (`crates/dj-gui/src/keys.rs`): the keys that play the recorded controller's inputs, the two recording keys, and a shortcut list for each of the GUI's own actions. The GUI reads the keyboard once a frame, before anything else:
+
+1. A key cell waiting for a press (Project settings' Controllers and Shortcuts pages, or File > Keyboard mapping… with no project open) takes the next key, and nothing else sees that frame's keys: no shortcut runs, no dialog closes and no field is typed in. Escape stops the wait and binds nothing.
+2. A text field with focus keeps every key.
+3. Otherwise each action whose shortcut was pressed runs, if it is live:
+
+| Live | Actions |
+| --- | --- |
+| Always | Save (Ctrl/Cmd+S), Undo (Ctrl/Cmd+Z), Redo (Ctrl/Cmd+Shift+Z, Ctrl/Cmd+Y), Cut, Copy, Paste at play cursor (Ctrl/Cmd+X, C, V), Select every press (Ctrl/Cmd+A) |
+| Not recording, or recording in real time | Play / pause (Space) |
+| Not recording | Step forward and back (Right and Left), Go to start (Home), Go to end (End), Add event at playhead (E), Rename the selected segment (Enter, F2); with presses selected in the piano roll, Delete the selected presses (Delete, Backspace), Clear the selection (Escape), Move them up or down a row (Alt+Up, Alt+Down) |
+| Recording | Stop recording (Escape) |
+
+While recording, a key that plays the game (an input's key, Commit or Rewind) is the game's: a shortcut on that key without Ctrl/Cmd or Alt doesn't run, which is why Space plays and pauses in real time only while no input or recording key is Space. Shortcuts with more modifiers are matched first, so Ctrl/Cmd+Shift+Z is Redo, not Undo.
+
+**Shortcuts** in Project settings lists every action with its shortcuts. Click one and press the keys to change it (with Ctrl/Cmd, Alt or Shift held, they are part of it), **x** takes it off, and **+** adds another. A shortcut given to one action leaves any action that had it; a key can be both a shortcut and an input's key, and a **!** beside a shortcut says recording takes that key for the game. **Default shortcuts** puts them all back. The menus and the transport's tooltips show each action's first shortcut. Only the shortcuts that differ from dj's are saved, in `[keyboard.shortcuts]` in `.local/local.toml` ([config.md](config.md#locallocaltoml)). Escape and Enter in a dialog (close it, confirm a field) aren't actions and can't be changed.
+
+## Light playback
+
+**Emulation > Light playback** is for a core that only just keeps up with real time (the N64's, which runs an interpreter). Normally, playing a segment here is also a recording pass: every frame's coverage is gathered, and now and then a state is hashed and stored in the local database, which costs a little each frame and a pause when a state is stored. With Light playback on, playing and recording inputs skip both, and the coverage map doesn't light up as code runs.
+
+Hashes are still reached and recorded, so a segment still becomes clean by being played, snapshots for stepping back are still kept in memory, and a segment's end state is still stored for the segments below it. What isn't filled in is coverage, previews and the database's snapshots inside a segment: **Clean** fills those in whatever this is set to, and so does playing with it off. The tick is kept for this machine (`[gui] light_playback` in `.local/local.toml`), and is also on the Local page of Project settings. Turning it on or off while a segment plays holds from the frame shown.
 
 ## Comparison cores
 
@@ -212,7 +237,7 @@ decomp's CI can run it after each build ([ci.md](ci.md)).
 | Edit | Undo, Redo, Cut, Copy, Paste at play cursor ([editing.md](editing.md#undo-cut-copy-and-paste)), Select all (Ctrl/Cmd+A: every press in the piano roll), Drag to draw inputs (off to begin with; [editing.md](editing.md#piano-roll)); then the segment edits and Add event at playhead (E) ([editing.md](editing.md#segment-editing)) |
 | View | Zoom in, Zoom out, Follow playhead, Return to the edit ([editing.md](editing.md#return-to-the-edit)), Show every joypad button, Stick pad ([editing.md](editing.md#stick-axes)), Debug console ([below](#debug-console)) |
 | Project | Clean all segments, Replay everything, Use the local database ([database.md](database.md#in-the-gui)), Set ROM…, Set core…, Project settings… ([below](#project-settings)) |
-| Emulation | Play/pause, step, go to start or end, Export save RAM, New root segment from this save ([editing.md](editing.md#a-root-from-a-save-file)), Snapshot memory |
+| Emulation | Play/pause, step, go to start or end, Export save RAM, New root segment from this save ([editing.md](editing.md#a-root-from-a-save-file)), Light playback ([below](#light-playback)), Snapshot memory |
 | Compare | Comparison core, Run, Sync now, Check parity, Re-run old failures or Stop re-running ([above](#comparison-cores)) |
 | MCP | Enable MCP (off by default), Show agent drafts, follow an agent session, Stop following, Share my view with agents ([mcp.md](mcp.md#the-gui)) |
 
@@ -246,7 +271,7 @@ Once the ROM and the core are chosen, dj-gui loads the core with the ROM and sho
 | --- | --- |
 | Project column | The setting's value in `config.toml`, which everyone on the project shares. Empty shows "not set" |
 | This machine column | The value in `.local/local.toml`, which wins on this machine. It shows "inherit" until it is given a value of its own; emptying it goes back to inheriting |
-| Local | The last page: the settings that are this machine's own, under the headings App, Recording and Agents. They have no Project column, and an empty cell says "default". (If `config.toml` does set one of them, the column shows under that heading.) |
+| Local | Near the end: the settings that are this machine's own, under the headings App, Recording and Agents. They have no Project column, and an empty cell says "default". (If `config.toml` does set one of them, the column shows under that heading.) |
 | A dot on a cell | The cell is changed and not saved. Hover for what the file has; click to put it back. The section's name carries the same mark with a count |
 | "pinned" beside a setting | Pinned: every segment's hashes were recorded with it (the ROM's hash, the core's build, what is hashed, the tick). Its mark is the warning colour, and the window says how many changes turn every segment dirty |
 | `#` beside a cell | The setting's comment in that file: the `#` lines directly above it. Bold when there is one (hover to read it); click to edit it under the table. A setting the file doesn't have can't carry one |
@@ -255,7 +280,7 @@ Once the ROM and the core are chosen, dj-gui loads the core with the ROM and sho
 
 **Save** writes only what changed, a key at a time: the rest of each file, its comments, order and spacing, stays as written. Both files are checked as a project first, and nothing is written if the project wouldn't open (a missing name, a value of the wrong kind). Saving opens the project again, so segments with unsaved edits have to be saved or discarded first. **Discard changes** puts every setting back to what the files have and leaves the window open; **Close** closes it. Either asks first in a pop-up when changes aren't saved: **Discard changes** there goes ahead, **Cancel** returns to the settings. The window opens 900 points wide (less in a smaller app window) and can be moved and resized within the app's window.
 
-**Controllers** holds the project's `[[ports]]` and this machine's recording keys (`[keyboard]`). Each port is a section that opens. The line that stays shows its number, its device and a **Hidden** tick, which leaves the whole controller out of the piano roll (`hidden = true`), so a hidden port can be seen without opening it. Inside are the port's number and **Device** (what is plugged in at power-on), **Remove port**, and a table of its inputs:
+**Controllers** holds the project's `[[ports]]` and this machine's recording keys (`[keyboard]`). Each port is a section that opens. The line that stays shows its number, its device and a **Hidden** tick, which leaves the whole controller out of the piano roll (`hidden = true`), so a hidden port can be seen without opening it. A hidden controller still shows in a segment that sets inputs on it (only those inputs), and when the roll shows every button. Inside are the port's number and **Device** (what is plugged in at power-on), **Remove port**, and a table of its inputs:
 
 | Column | What it is | Saved in |
 | --- | --- | --- |
@@ -265,7 +290,7 @@ Once the ROM and the core are chosen, dj-gui loads the core with the ROM and sho
 | Show | Unticked, the input is in the port's `hide` list and the piano roll leaves it out | `config.toml` |
 | Key | The key that plays the input while recording ([Recording](#recording)). Click it, then press the key; Escape cancels and is never bound; the small **x** takes the key off. A key given to one input leaves the input that had it. A stick's axis takes no key; its directions do | `.local/local.toml` |
 
-There is one set of keys, for whichever port is being recorded, so every port's table shows the same ones. Under the ports are the two recording keys, **Commit** and **Rewind**, and **Default keys**. File > Keyboard mapping… opens this page (with no project open, it opens the keys in a dialog of their own).
+There is one set of keys, for whichever port is being recorded, so every port's table shows the same ones. Under the ports are the two recording keys, **Commit** and **Rewind**, and **Default keys**, which puts back these keys and not the shortcuts. **Shortcuts**, the last page, holds the keys for the GUI's own actions ([Keyboard](#keyboard)). File > Keyboard mapping… opens this page (with no project open, it opens the keys in a dialog of their own).
 
 Labels, Show and Hidden only change what the GUI shows: no segment or hash depends on them. The window edits the project's ports; a `[[ports]]` list in `local.toml`, which replaces the project's whole on that machine, is edited in the file, and the page says when there is one.
 
@@ -286,7 +311,7 @@ A list is saved entry by entry: an entry that didn't change stays as written, an
 
 Every option is pinned: changing one turns every segment dirty. When the core isn't loaded (no ROM or core set), only the options the files set are listed, as text. Search finds an option by its name.
 
-**Comparison cores** (`[[compare]]`) has a section that opens per core, its name on the line that stays. Entries are shared by name across the two files, so each key has a Project cell and a This machine cell, as the plain settings do: `path` (with **Browse**, which sets this machine's), `content`, `sync`, `preroll`, `options`, `build` and `sha256` ([config.md](config.md#compare-optional-repeatable)). `content` is typed: `true`, `false`, or the path of a file. `options` are the core's own, added as `NAME=value` and removed with a click; this machine's are added to the project's. A core can also be this machine's alone, all of it in `local.toml` with nothing in the project: **Add for this machine only** makes one, and the **In the project** tick on an entry's line says which it is (cleared, the Project cells are greyed out; clearing it on a core the project has takes the entry out of `config.toml` on Save). Renaming or removing an entry does so in both files. A key the window has no cell for is kept, and the section names it.
+**Comparison cores** (`[[compare]]`) has a section that opens per core, its name on the line that stays. Entries are shared by name across the two files, so each key has a Project cell and a This machine cell, as the plain settings do: `path` (with **Browse**, which sets this machine's), `content`, `sync`, `preroll`, `options`, `build` and `sha256` ([config.md](config.md#compare-optional-repeatable)). `content` is typed: `true`, `false`, or the path of a file. `options` are the core's own; this machine's are added to the project's. When that comparison core is loaded (Compare > Comparison core) as the settings open, each of its options is a row with a menu of the values the core takes in each file's cell, as on the Core options page; otherwise they are added as `NAME=value` and removed with a click. A core can also be this machine's alone, all of it in `local.toml` with nothing in the project: **Add for this machine only** makes one, and the **In the project** tick on an entry's line says which it is (cleared, the Project cells are greyed out; clearing it on a core the project has takes the entry out of `config.toml` on Save). Renaming or removing an entry does so in both files. A key the window has no cell for is kept, and the section names it.
 
 **Decoders** (`[[decoders]]`) is a list like Symbol maps: a row per plugin with its `path` and **Browse**, and `sha256` and `name` under **More**.
 

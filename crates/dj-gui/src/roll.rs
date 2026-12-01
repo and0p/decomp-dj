@@ -391,14 +391,16 @@ pub struct RollState {
     axis_type: Option<AxisType>,
     scrubbing: bool,
     jump_to: Option<u64>,
-    /// Record mode is on: the ruler is tinted red and the roll's own keys (Delete,
-    /// Backspace, Escape, Alt+Up/Down) are left to recording.
+    /// Record mode is on: the ruler is tinted red.
     pub recording: bool,
+    /// The roll's own actions whose shortcuts were pressed this frame (`App::shortcuts`
+    /// reads the keyboard; these come only with presses selected and recording off).
+    pub keys: BTreeSet<crate::keys::Action>,
 }
 
 impl Default for RollState {
     fn default() -> Self {
-        RollState { px_per_frame: 4.0, scroll_x: 0.0, scroll_y: 0.0, follow: true, all_buttons: false, labels: true, markers_open: false, draw: false, open: HashMap::new(), gen: 0, model: None, drag: None, last_len: 4, sel: BTreeSet::new(), gesture: None, axis_drag: None, axis_edge: None, axis_type: None, scrubbing: false, jump_to: None, recording: false }
+        RollState { px_per_frame: 4.0, scroll_x: 0.0, scroll_y: 0.0, follow: true, all_buttons: false, labels: true, markers_open: false, draw: false, open: HashMap::new(), gen: 0, model: None, drag: None, last_len: 4, sel: BTreeSet::new(), gesture: None, axis_drag: None, axis_edge: None, axis_type: None, scrubbing: false, jump_to: None, recording: false, keys: BTreeSet::new() }
     }
 }
 
@@ -507,6 +509,10 @@ fn build_model(col: &Project, id: &str, gen: u64, all_buttons: bool, controls: &
     for (f, h) in r.checkpoints().unwrap_or_default() {
         markers.push(Marker { frame: f, glyph: "✔", color: Color32::from_rgb(92, 184, 92), text: format!("checkpoint {h}"), label: String::new() });
     }
+    // A controller the project hides whole (`hidden = true`) stays out, unless the segment
+    // sets something on it or every button is shown: its inputs would be edits nobody sees.
+    let ports_used: BTreeSet<u32> = r.lines.iter().filter_map(|l| if let Command::Input { key, .. } = &l.command { Some(key.port) } else { None }).collect();
+    groups_wanted.retain(|(port, device)| *device != DEVICE_JOYPAD || all_buttons || !controls.port_hidden(*port) || ports_used.contains(port));
     let mut groups = vec![];
     for (port, device) in groups_wanted {
         let ids: Vec<u32> = match device {
@@ -554,8 +560,13 @@ fn build_model(col: &Project, id: &str, gen: u64, all_buttons: bool, controls: &
                         // The project names this axis's directions: two buttons, left or up first.
                         for positive in [false, true] {
                             let key = format::direction(key, positive);
+                            let spans = r.binary_spans(key);
+                            // Hidden (by name or with its port): only where the segment presses it.
+                            if !all_buttons && controls.hidden(key) && spans.is_empty() {
+                                continue;
+                            }
                             let (label, raw) = labels(controls, key);
-                            rows.push(Row { key, label, raw, spans: r.binary_spans(key) });
+                            rows.push(Row { key, label, raw, spans });
                         }
                     } else if all_buttons || axes_used.contains(&key) || controls.has(key) {
                         axes.push(ax);
@@ -1339,16 +1350,11 @@ impl RollState {
             }
         }
         // Delete removes the selected presses; Escape clears the selection; Alt+Up/Down
-        // moves them to the next button row.
-        if !self.sel.is_empty() && !self.recording && !ui.ctx().egui_wants_keyboard_input() {
-            let (del, esc, up, down_k) = ui.input_mut(|i| {
-                (
-                    i.consume_key(egui::Modifiers::NONE, egui::Key::Delete) || i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace),
-                    i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
-                    i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowUp),
-                    i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowDown),
-                )
-            });
+        // moves them to the next button row (the defaults: keys.rs).
+        if !self.sel.is_empty() {
+            use crate::keys::Action as Key;
+            let on = |k: Key| self.keys.contains(&k);
+            let (del, esc, up, down_k) = (on(Key::DeletePresses), on(Key::ClearSelection), on(Key::MovePressesUp), on(Key::MovePressesDown));
             let want = if up { -1 } else if down_k { 1 } else { 0 };
             if want != 0 {
                 let dr = clamp_rows(m, &self.sel, want);

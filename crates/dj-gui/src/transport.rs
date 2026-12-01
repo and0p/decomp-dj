@@ -2,6 +2,7 @@
 
 use crate::strings as t;
 use crate::widgets::{child_list, col_title, icon_color, is_marker, paint_skip, status_color};
+use crate::keys::Action;
 use crate::{App, CHANGED, EndMode, SPEEDS};
 use dj_core::project::Status;
 use eframe::egui::{self, RichText};
@@ -62,13 +63,13 @@ impl App {
             }
 
             ui.add_enabled_ui(has, |ui| {
-                if ui.button("⏴").on_hover_text(t::STEP_BACK_LEFT_ARROW_TIP).clicked() {
+                if ui.button("⏴").on_hover_text(self.rec.keymap.tip(ui.ctx(), t::STEP_BACK, Action::StepBack)).clicked() {
                     self.step_by(-1);
                 }
-                if ui.add(egui::Button::new(if self.playing { "⏸" } else { "▶" }).min_size(egui::vec2(34.0, icon.y))).on_hover_text(t::PLAY_PAUSE_SPACE_TIP).clicked() {
+                if ui.add(egui::Button::new(if self.playing { "⏸" } else { "▶" }).min_size(egui::vec2(34.0, icon.y))).on_hover_text(self.rec.keymap.tip(ui.ctx(), t::PLAY_PAUSE, Action::PlayPause)).clicked() {
                     self.toggle_play();
                 }
-                if ui.button("⏵").on_hover_text(t::STEP_FORWARD_RIGHT_ARROW_TIP).clicked() {
+                if ui.button("⏵").on_hover_text(self.rec.keymap.tip(ui.ctx(), t::STEP_FORWARD, Action::StepForward)).clicked() {
                     self.step_by(1);
                 }
             });

@@ -119,7 +119,8 @@ pub(crate) enum Cmd {
         /// Core option overrides, KEY=VALUE
         #[arg(long = "option")]
         options: Vec<String>,
-        /// Symbol map to copy into symbols/ (cc65 .dbg, splat symbol_addrs.txt, Mesen .mlb, GNU ld .map, ELF or CSV)
+        /// Symbol map (cc65 .dbg, splat symbol_addrs.txt, Mesen .mlb, GNU ld .map, ELF or CSV). It stays
+        /// where it is: config.toml names it by its path from the project folder
         #[arg(long)]
         symbols: Option<PathBuf>,
         /// Don't make a first root segment (60 frames from power-on, titled "Power-on")

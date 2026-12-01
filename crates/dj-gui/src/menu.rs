@@ -2,6 +2,7 @@
 
 use crate::strings as t;
 use crate::widgets::{KEEP_MENU_OPEN, KeepMenuOpen};
+use crate::keys::{self, Action};
 use crate::{App, Clean, Discard};
 use eframe::egui;
 
@@ -22,7 +23,7 @@ impl App {
                     }
                 }
                 let n = self.unsaved().len();
-                if ui.add_enabled(n > 0, egui::Button::new(format!("Save ({n} unsaved)")).shortcut_text(t::CTRL_S)).on_hover_text(t::CTRL_S_TIP).clicked() {
+                if ui.add_enabled(n > 0, egui::Button::new(format!("Save ({n} unsaved)")).shortcut_text(self.rec.keymap.shortcut_text(ui.ctx(), Action::Save))).on_hover_text(t::CTRL_S_TIP).clicked() {
                     self.save();
                 }
                 let sel = self.selected.clone().unwrap_or_default();
@@ -48,30 +49,29 @@ impl App {
                 }
             }));
             bar.push(ui.menu_button(t::EDIT_MENU, |ui| {
-                use egui::{Key, KeyboardShortcut, Modifiers};
-                let ctx = ui.ctx().clone();
-                let sc = |m: Modifiers, k: Key| ctx.format_shortcut(&KeyboardShortcut::new(m, k));
+                let (ctx, keymap) = (ui.ctx().clone(), self.rec.keymap.clone());
+                let sc = |a: Action| keymap.shortcut_text(&ctx, a);
                 let undo_label = self.history.undo.last().map_or(t::UNDO.to_string(), |s| format!("Undo {}", s.label.to_lowercase()));
-                if ui.add_enabled(!self.history.undo.is_empty(), egui::Button::new(undo_label).shortcut_text(sc(Modifiers::COMMAND, Key::Z))).clicked() {
+                if ui.add_enabled(!self.history.undo.is_empty(), egui::Button::new(undo_label).shortcut_text(sc(Action::Undo))).clicked() {
                     self.undo();
                 }
                 let redo_label = self.history.redo.last().map_or(t::REDO.to_string(), |s| format!("Redo {}", s.label.to_lowercase()));
-                if ui.add_enabled(!self.history.redo.is_empty(), egui::Button::new(redo_label).shortcut_text(sc(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z))).clicked() {
+                if ui.add_enabled(!self.history.redo.is_empty(), egui::Button::new(redo_label).shortcut_text(sc(Action::Redo))).clicked() {
                     self.redo();
                 }
                 ui.separator();
                 let has_sel = !self.roll.selected_notes().is_empty();
-                if ui.add_enabled(has_sel, egui::Button::new(t::CUT).shortcut_text(sc(Modifiers::COMMAND, Key::X))).clicked() {
+                if ui.add_enabled(has_sel, egui::Button::new(t::CUT).shortcut_text(sc(Action::Cut))).clicked() {
                     self.cut();
                 }
-                if ui.add_enabled(has_sel, egui::Button::new(t::COPY).shortcut_text(sc(Modifiers::COMMAND, Key::C))).clicked() {
+                if ui.add_enabled(has_sel, egui::Button::new(t::COPY).shortcut_text(sc(Action::Copy))).clicked() {
                     self.copy();
                 }
-                if ui.add_enabled(self.history.clip.is_some() && self.pb.is_some(), egui::Button::new(t::PASTE_AT_PLAY_CURSOR).shortcut_text(sc(Modifiers::COMMAND, Key::V))).clicked() {
+                if ui.add_enabled(self.history.clip.is_some() && self.pb.is_some(), egui::Button::new(t::PASTE_AT_PLAY_CURSOR).shortcut_text(sc(Action::Paste))).clicked() {
                     self.paste();
                 }
                 ui.separator();
-                if ui.add_enabled(self.selected.is_some(), egui::Button::new(t::SELECT_ALL).shortcut_text(sc(Modifiers::COMMAND, Key::A))).on_hover_text(t::SELECT_EVERY_PRESS_OF_THE_TIP).clicked() {
+                if ui.add_enabled(self.selected.is_some(), egui::Button::new(t::SELECT_ALL).shortcut_text(sc(Action::SelectAll))).on_hover_text(t::SELECT_EVERY_PRESS_OF_THE_TIP).clicked() {
                     self.roll.select_all();
                 }
                 ui.checkbox(&mut self.roll.draw, t::DRAG_TO_DRAW_INPUTS).on_hover_text(
@@ -99,7 +99,7 @@ impl App {
                     self.split_here(false);
                 }
                 ui.separator();
-                if ui.add_enabled(has, egui::Button::new(t::ADD_EVENT_AT_PLAYHEAD).shortcut_text("E")).clicked() {
+                if ui.add_enabled(has, egui::Button::new(t::ADD_EVENT_AT_PLAYHEAD).shortcut_text(self.rec.keymap.shortcut_text(ui.ctx(), Action::AddEvent))).clicked() {
                     let f = self.pb.as_ref().and_then(|p| p.shown()).unwrap_or(0);
                     self.open_frame_dialog(f, "[EVENT] ");
                 }
@@ -183,21 +183,21 @@ impl App {
             }));
             bar.push(ui.menu_button(t::EMULATION_MENU, |ui| {
                 let has = self.pb.is_some();
-                if ui.add_enabled(has, egui::Button::new(if self.playing { t::PAUSE } else { t::PLAY }).shortcut_text(t::SPACE)).clicked() {
+                if ui.add_enabled(has, egui::Button::new(if self.playing { t::PAUSE } else { t::PLAY }).shortcut_text(self.rec.keymap.shortcut_text(ui.ctx(), Action::PlayPause))).clicked() {
                     self.toggle_play();
                 }
-                if ui.add_enabled(has, egui::Button::new(t::STEP_FORWARD).shortcut_text(t::RIGHT_ARROW)).clicked() {
+                if ui.add_enabled(has, egui::Button::new(t::STEP_FORWARD).shortcut_text(self.rec.keymap.shortcut_text(ui.ctx(), Action::StepForward))).clicked() {
                     self.step_by(1);
                 }
-                if ui.add_enabled(has, egui::Button::new(t::STEP_BACK).shortcut_text(t::LEFT_ARROW)).clicked() {
+                if ui.add_enabled(has, egui::Button::new(t::STEP_BACK).shortcut_text(self.rec.keymap.shortcut_text(ui.ctx(), Action::StepBack))).clicked() {
                     self.step_by(-1);
                 }
-                if ui.add_enabled(has, egui::Button::new(t::GO_TO_START).shortcut_text(t::HOME)).clicked() {
+                if ui.add_enabled(has, egui::Button::new(t::GO_TO_START).shortcut_text(self.rec.keymap.shortcut_text(ui.ctx(), Action::GoToStart))).clicked() {
                     self.playing = false;
                     self.seek(0);
                     self.roll.follow_to(0);
                 }
-                if ui.add_enabled(has, egui::Button::new(t::GO_TO_END).shortcut_text(t::END)).clicked() {
+                if ui.add_enabled(has, egui::Button::new(t::GO_TO_END).shortcut_text(self.rec.keymap.shortcut_text(ui.ctx(), Action::GoToEnd))).clicked() {
                     self.playing = false;
                     let end = self.pb.as_ref().map_or(0, |p| p.frames.saturating_sub(1));
                     self.seek(end);
@@ -211,6 +211,10 @@ impl App {
                     self.new_root_from_save();
                 }
                 ui.separator();
+                let mut light = self.play.light;
+                if ui.add_enabled(self.col.is_some(), egui::Checkbox::new(&mut light, t::LIGHT_PLAYBACK)).keep_open().on_hover_text(t::LIGHT_PLAYBACK_TIP).changed() {
+                    self.set_light_playback(light);
+                }
                 // Clicking the submenu's own button leaves the menu open, as egui does by default.
                 ui.menu_button(format!("Snapshot memory: {} MB", self.max_memory_mb), |ui| {
                     for mb in [128, 256, 512, 1024, 2048, 4096] {
@@ -234,72 +238,44 @@ impl App {
         }
     }
 
+    /// The keyboard, once a frame before anything else reads it (keys.rs). A key cell
+    /// waiting for a press takes the key and nothing else acts on it; a focused text field
+    /// keeps every key; otherwise the actions whose shortcuts were pressed run.
     pub(crate) fn shortcuts(&mut self, ctx: &egui::Context) {
+        self.roll.keys.clear();
+        if let Some(ed) = self.waiting_keys() {
+            ed.capture(ctx);
+            return;
+        }
         if ctx.egui_wants_keyboard_input() {
             return;
         }
-        use egui::{Key, Modifiers};
-        // While recording, the game's keys win: only Escape (stop recording), Space as
-        // play/pause in real time, and Ctrl/Cmd shortcuts stay.
-        let plain = !self.rec.recording;
-        if self.rec.recording && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        let mode = keys::Mode { recording: self.rec.recording, frame_by_frame: self.rec.cfg.frame_by_frame };
+        // The roll's keys only with presses selected, so Escape and Delete are free otherwise.
+        let has_sel = !self.roll.selected_notes().is_empty();
+        let fired = ctx.input_mut(|i| keys::pressed(i, &self.rec.keymap, mode, |a| !a.is_roll() || has_sel));
+        self.roll.keys = fired.iter().copied().filter(|a| a.is_roll()).collect();
+        let on = |a: Action| fired.contains(&a);
+        if on(Action::StopRecording) {
             self.set_recording(false);
         }
-        let rec_space = self.rec.recording && !self.rec.cfg.frame_by_frame && !self.rec.bindings.is_button(Key::Space) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Space));
-        let (space, right, left, home, end, save) = ctx.input_mut(|i| {
-            (
-                rec_space || (plain && i.consume_key(Modifiers::NONE, Key::Space)),
-                plain && i.consume_key(Modifiers::NONE, Key::ArrowRight),
-                plain && i.consume_key(Modifiers::NONE, Key::ArrowLeft),
-                plain && i.consume_key(Modifiers::NONE, Key::Home),
-                plain && i.consume_key(Modifiers::NONE, Key::End),
-                i.consume_key(Modifiers::COMMAND, Key::S),
-            )
-        });
-        let add_event = plain && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::E));
-        // Redo first: Cmd+Z alone would also match Cmd+Shift+Z.
-        let (undo, redo, mut cut, mut copy, mut paste) = ctx.input_mut(|i| {
-            let redo = i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || i.consume_key(Modifiers::COMMAND, Key::Y);
-            let undo = i.consume_key(Modifiers::COMMAND, Key::Z);
-            (undo, redo, i.consume_key(Modifiers::COMMAND, Key::X), i.consume_key(Modifiers::COMMAND, Key::C), i.consume_key(Modifiers::COMMAND, Key::V))
-        });
-        // Some platforms deliver the clipboard keys as events instead of key presses.
-        ctx.input_mut(|i| {
-            i.events.retain(|e| match e {
-                egui::Event::Cut => {
-                    cut = true;
-                    false
-                }
-                egui::Event::Copy => {
-                    copy = true;
-                    false
-                }
-                egui::Event::Paste(_) => {
-                    paste = true;
-                    false
-                }
-                _ => true,
-            })
-        });
-        if redo {
+        if on(Action::Redo) {
             self.redo();
-        } else if undo {
+        } else if on(Action::Undo) {
             self.undo();
         }
-        if cut {
+        if on(Action::Cut) {
             self.cut();
-        } else if copy {
+        } else if on(Action::Copy) {
             self.copy();
         }
-        if paste {
+        if on(Action::Paste) {
             self.paste();
         }
-        // Cmd+A selects every press in the piano roll. Bare A may be a recording key, but
-        // Cmd+A never is; a focused text field keeps Cmd+A (shortcuts() returns early then).
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A)) && self.selected.is_some() {
+        if on(Action::SelectAll) && self.selected.is_some() {
             self.roll.select_all();
         }
-        let rename = plain && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter) || i.consume_key(Modifiers::NONE, Key::F2));
+        let rename = on(Action::Rename);
         if rename && self.dlg.node.is_none() && self.dlg.frame.is_none() && self.dlg.renaming.is_none() {
             if let (Some(id), Some(col)) = (&self.selected, &self.col) {
                 let title = col.segments[id].title().to_string();
@@ -310,32 +286,40 @@ impl App {
                 }
             }
         }
-        if add_event && self.pb.is_some() {
+        if on(Action::AddEvent) && self.pb.is_some() {
             let f = self.pb.as_ref().and_then(|p| p.shown()).unwrap_or(0);
             self.open_frame_dialog(f, "[EVENT] ");
         }
-        if space {
+        if on(Action::PlayPause) {
             self.toggle_play();
         }
-        if right {
+        if on(Action::StepForward) {
             self.step_by(1);
         }
-        if left {
+        if on(Action::StepBack) {
             self.step_by(-1);
         }
-        if home {
+        if on(Action::GoToStart) {
             self.playing = false;
             self.seek(0);
             self.roll.follow_to(0);
         }
-        if end {
+        if on(Action::GoToEnd) {
             self.playing = false;
             let e = self.pb.as_ref().map_or(0, |p| p.frames.saturating_sub(1));
             self.seek(e);
             self.roll.follow_to(e);
         }
-        if save {
+        if on(Action::Save) {
             self.save();
         }
+    }
+
+    /// The key cell waiting for a press, in the settings or the keyboard mapping dialog.
+    fn waiting_keys(&mut self) -> Option<&mut keys::KeymapEditor> {
+        if self.dlg.settings.as_ref().is_some_and(|s| s.keys.waiting.is_some()) {
+            return self.dlg.settings.as_mut().map(|s| &mut s.keys);
+        }
+        self.dlg.mapping.as_mut().filter(|m| m.waiting.is_some())
     }
 }

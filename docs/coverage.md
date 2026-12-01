@@ -75,7 +75,7 @@ Where each map's offsets land in the ROM is set per entry with `rom_header`, `re
 A project can list several symbol maps. Where two describe the same bytes, the first one
 listed wins, so a linker map can come first and a hand-edited `symbol_addrs.txt` can fill
 in what isn't matched yet. `dj init --symbols FILE` picks the format from the file's
-name. Functions are rolled up in the connector's code region (`PRG` on the NES, `RDRAM` on
+name and names the file by its path from the project's folder, without copying it. Functions are rolled up in the connector's code region (`PRG` on the NES, `RDRAM` on
 the N64), by the decoder for its instruction set: 6502, MIPS (`mips3`), ARMv4T (`armv4t`), 65816, SM83 (`sm83`, the Game Boy) and the 68000 (`m68k`) so far. For the SM83 a block ends at `JR`, `JP`, `RET` and `RETI` (conditional ones fall through); `CALL` and `RST` are calls.
 
 The player splits each function into instructions and basic blocks by a linear sweep
@@ -191,8 +191,8 @@ With no symbol map, the totals count opcode bytes and the function list is repla
 short panel: the formats above, where to get each, an example `[[symbols]]` entry, and
 **Add symbol map…**. That picks a file, takes the format from its name (`.dbg`, `.mlb`,
 `.map`, `.elf`, `.csv`, `symbol_addrs.txt`; anything else is refused, so add the entry by
-hand), copies it into `symbols/` if it's outside the project, appends a `[[symbols]]`
-entry to config.toml (the rest of the file stays as written) and rebuilds the coverage.
+hand), appends a `[[symbols]]` entry to config.toml that names the file by its path from the
+project's folder (nothing is copied, and the rest of the file stays as written) and rebuilds the coverage.
 
 **Tree badges.** In the Segments tab, "+N" after a segment is how many instructions only
 that segment runs.

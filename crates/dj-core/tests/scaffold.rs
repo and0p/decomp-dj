@@ -77,7 +77,7 @@ fn a_project_from_a_rom_and_a_core() {
     assert_eq!(plan.controllers.text(), "1 joypad");
     assert!(c.cache.is_none());
     assert_eq!(c.symbols.len(), 1);
-    assert_eq!((c.symbols[0].file.as_str(), c.symbols[0].format.as_str()), ("symbols/game.mlb", "mesen-mlb"));
+    assert_eq!((c.symbols[0].file.as_str(), c.symbols[0].format.as_str()), (tmp.join("game.mlb").to_string_lossy().replace('\\', "/").as_str(), "mesen-mlb"));
     assert!(plan.connector);
     let prg = plan.regions.iter().find(|r| r.facts.name == "PRG").expect("the connector's PRG region");
     assert!(prg.decoder && prg.rolls_up && !prg.differs_from_rom);
@@ -86,7 +86,7 @@ fn a_project_from_a_rom_and_a_core() {
     assert_eq!(made.config, dir.join("config.toml"));
     assert!(made.segment.is_none());
     assert_eq!(made.ignored, [".local/"]);
-    assert!(dir.join("segments").is_dir() && dir.join("blobs").is_dir() && dir.join("symbols/game.mlb").is_file());
+    assert!(dir.join("segments").is_dir() && dir.join("blobs").is_dir() && !dir.join("symbols").exists());
     assert_eq!(std::fs::read_to_string(dir.join(".gitignore")).unwrap(), ".local/\n");
 
     // It opens, says what the plan said, and knows where the ROM and the core are.
@@ -294,6 +294,8 @@ fn the_first_segment_and_gitignore() {
     assert_eq!(made.ignored, [".local/", "/baseline.rom"]);
     assert_eq!(std::fs::read(dir3.join("baseline.rom")).unwrap(), std::fs::read(tmp.join("My Game.bin")).unwrap());
     assert_eq!(Project::open(&dir3).unwrap().load_local().unwrap().rom.unwrap(), std::fs::canonicalize(dir3.join("baseline.rom")).unwrap());
+    // config.toml names the copy, not the file it was copied from.
+    assert_eq!(Project::open(&dir3).unwrap().config.rom.file, "baseline.rom");
 
     // A file of that name that is already there is kept, and nothing is made.
     let dir4 = tmp.join("taken");
@@ -309,7 +311,6 @@ fn the_first_segment_and_gitignore() {
     std::fs::create_dir_all(map.parent().unwrap()).unwrap();
     std::fs::write(&map, "P:0000:reset\n").unwrap();
     let mut with_map = propose(&InitRequest { dir: Some(tmp.join("inplace")), rom: tmp.join("My Game.bin"), core: Some(lib.clone()), symbols: Some(map.clone()), ..Default::default() }).unwrap();
-    with_map.symbols_place = dj_core::scaffold::SymbolsPlace::InPlace;
     with_map.write().unwrap();
     assert_eq!(Project::open(&tmp.join("inplace")).unwrap().config.symbols[0].file, "../build/game.mlb");
     assert!(!tmp.join("inplace/symbols").exists());

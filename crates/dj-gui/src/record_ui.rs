@@ -2,7 +2,7 @@
 
 use crate::strings as t;
 use crate::widgets::{KeepMenuOpen, icon_color};
-use crate::{App, egui_ctx, REC_HOLD_DELAY, REC_RED, record, RecState, SPEEDS};
+use crate::{App, egui_ctx, keys, REC_HOLD_DELAY, REC_RED, record, RecState, SPEEDS};
 use dj_core::project::Project;
 use dj_core::format::InputKey;
 use eframe::egui::{self, Color32};
@@ -51,7 +51,7 @@ impl App {
         if self.col.is_some() {
             self.controller_settings();
         } else {
-            self.dlg.mapping = Some(record::MappingDialog::new(&self.rec.bindings));
+            self.dlg.mapping = Some(keys::KeymapEditor::new(&self.rec.keymap));
         }
     }
 
@@ -63,7 +63,7 @@ impl App {
             return None;
         }
         let held = ctx.input(|i| i.keys_down.clone());
-        Some(self.rec.bindings.chord(&held, self.rec.cfg.port))
+        Some(self.rec.keymap.chord(&held, self.rec.cfg.port))
     }
 
     /// Writes frame `f` of the current segment before it runs: the buttons in `chord`, or
@@ -88,7 +88,7 @@ impl App {
                 return false;
             }
         }
-        let sticks = self.rec.bindings.stick_axes();
+        let sticks = self.rec.keymap.stick_axes();
         let changed = match chord {
             Some(c) => record::write_frame(&mut r, f, c, self.rec.cfg.overwrite, &sticks),
             None => record::clear_frame(&mut r, f, &sticks),
@@ -184,7 +184,7 @@ impl App {
         // In real time the commit key plays and pauses (elsewhere); rewind steps back here
         // in both modes.
         let fbf = self.rec.cfg.frame_by_frame;
-        let (commit, rewind, shift) = ctx.input(|i| (fbf && self.rec.bindings.commit.is_some_and(|k| i.key_down(k)), self.rec.bindings.rewind.is_some_and(|k| i.key_down(k)), i.modifiers.shift));
+        let (commit, rewind, shift) = ctx.input(|i| (fbf && self.rec.keymap.commit.is_some_and(|k| i.key_down(k)), self.rec.keymap.rewind.is_some_and(|k| i.key_down(k)), i.modifiers.shift));
         let which = if commit { Some(true) } else if rewind { Some(false) } else { None };
         let Some(c) = which else {
             // A held commit or rewind is one pass, and one undo step.
@@ -290,7 +290,7 @@ impl App {
                 b = b.fill(REC_RED);
             }
             let tip = if self.rec.recording {
-                t::RECORDING_CLICK_OR_PRESS_ESCAPE.to_string()
+                self.rec.keymap.tip(ui.ctx(), t::RECORDING_CLICK_TO_STOP, keys::Action::StopRecording)
             } else {
                 format!("Record inputs from the keyboard into player {} ({})", self.rec.cfg.port + 1, if self.rec.cfg.frame_by_frame { "frame by frame" } else { "real time" })
             };

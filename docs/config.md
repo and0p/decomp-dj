@@ -130,7 +130,7 @@ One table per controller port, giving the device plugged in at power-on. Segment
 | `device` | `NONE`, `JOYPAD`, `MOUSE`, `KEYBOARD`, `LIGHTGUN`, `ANALOG`, `POINTER`, or a raw libretro device number (for subclassed devices). |
 | `labels` | Optional. What to call this port's controls in the GUI, instead of the core's names: a table of control to label. |
 | `hide` | Optional. Controls the console doesn't have, left out of the GUI: a list of controls. |
-| `hidden` | Optional. `true` leaves the whole controller out of the GUI: for a port the game doesn't read. Like `labels` and `hide`, it only changes what the GUI shows. |
+| `hidden` | Optional. `true` leaves the whole controller out of the GUI: for a port the game doesn't read. A segment that sets inputs on it still shows those. Like `labels` and `hide`, it only changes what the GUI shows. |
 
 Ports that aren't listed keep the core's default.
 
@@ -370,6 +370,8 @@ diff_every = 300
 | `max_memory_mb` | `512` | How much memory the GUI's in-memory snapshots for the current segment may use (Emulation > Snapshot memory). |
 | `[cache]` | none | Any key from `config.toml`'s `[cache]`, overriding it on this machine only. |
 | `[keyboard]`, `[record]` | defaults | The GUI's recording keys and options ([gui.md](gui.md#recording)). |
+| `[keyboard.shortcuts]` | dj's | The GUI's shortcuts that differ from dj's, by action: `add_event = ["Shift+E"]`, `step_forward = ["Right", "Period"]`, `rename = []` for none. Modifiers are `Cmd` (Ctrl on Windows and Linux), `Alt` and `Shift`; keys by their names in the GUI. An action not listed keeps dj's shortcuts. The actions: `play_pause`, `step_forward`, `step_back`, `go_to_start`, `go_to_end`, `save`, `undo`, `redo`, `cut`, `copy`, `paste`, `select_all`, `add_event`, `rename`, `delete_presses`, `clear_selection`, `move_presses_up`, `move_presses_down`, `stop_recording` ([gui.md](gui.md#keyboard)). |
+| `[gui] light_playback` | `false` | Emulation > Light playback: playing in the GUI skips gathering coverage and storing snapshots in the database ([gui.md](gui.md#light-playback)). |
 | `[gui] hide_snapshot_warning` | `false` | "Don't show this again" on the GUI's warning before it makes a snapshot ([editing.md](editing.md#a-root-from-a-snapshot)). |
 | anything else | | Any setting from `config.toml`, overriding it on this machine ([layering](#layering)). |
 | `[mcp] allow` | `"draft"` | What `dj mcp` lets an agent do: `"query"`, `"draft"` or `"save"` ([mcp.md](mcp.md#what-an-agent-may-do)). `--allow` overrides it. |

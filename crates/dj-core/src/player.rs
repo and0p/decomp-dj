@@ -275,22 +275,24 @@ impl Session {
     pub fn state_hash(&mut self, col: &Project) -> Result<String> {
         let mut h = blake3::Hasher::new();
         let excluded = col.config.hash.excluded()?;
-        for region in col.config.hash.regions.clone() {
-            let bytes: Vec<u8> = if let Some(mid) = region_memory_id(&region) {
-                let mut bytes = self.core.memory_view(mid).map(|m| m.to_vec()).unwrap_or_default();
-                mask_excluded(&region, &mut bytes, &excluded)?;
-                bytes
+        for region in &col.config.hash.regions {
+            h.update(region.as_bytes());
+            h.update(&[0]);
+            if let Some(mid) = region_memory_id(region) {
+                // Hashed where it is: a console's RAM can be megabytes, and this runs while
+                // a segment plays.
+                let bytes = self.core.memory_view(mid).unwrap_or_default();
+                h.update(&(bytes.len() as u64).to_le_bytes());
+                hash_masked(&mut h, region, bytes, &excluded)?;
             } else if let Some(range) = region.strip_prefix("BUS:") {
                 let (a, b) = range.split_once('-').ok_or_else(|| anyhow!("BUS hash ranges look like BUS:0x0000-0x07FF"))?;
                 let (a, b) = (parse_hex(a)? as usize, parse_hex(b)? as usize);
-                (a..=b).map(|addr| self.core.bus_read(addr).unwrap_or(0)).collect()
+                let bytes: Vec<u8> = (a..=b).map(|addr| self.core.bus_read(addr).unwrap_or(0)).collect();
+                h.update(&(bytes.len() as u64).to_le_bytes());
+                h.update(&bytes);
             } else {
                 bail!("unknown hash region {region}");
-            };
-            h.update(region.as_bytes());
-            h.update(&[0]);
-            h.update(&(bytes.len() as u64).to_le_bytes());
-            h.update(&bytes);
+            }
         }
         Ok(crate::format::hash_hex(&h.finalize()))
     }
@@ -841,6 +843,43 @@ pub fn mask_excluded(region: &str, bytes: &mut [u8], excluded: &[(String, u64, u
     Ok(())
 }
 
+/// Feeds `bytes` to `h` as `mask_excluded` would leave them (the excluded ranges as zeroes),
+/// without copying them. Large runs are hashed on every core: the hash is the same.
+fn hash_masked(h: &mut blake3::Hasher, region: &str, bytes: &[u8], excluded: &[(String, u64, u64)]) -> Result<()> {
+    fn feed(h: &mut blake3::Hasher, bytes: &[u8]) {
+        // Below this the threads cost more than they save.
+        if bytes.len() >= 128 * 1024 {
+            h.update_rayon(bytes);
+        } else {
+            h.update(bytes);
+        }
+    }
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    let mut ranges: Vec<(usize, usize)> = vec![];
+    for (r, start, end) in excluded.iter().filter(|(r, _, _)| r.eq_ignore_ascii_case(region.trim())) {
+        if *end >= bytes.len() as u64 {
+            bail!("[hash] exclude {r}:{start:#X}-{end:#X} runs past the end of {r} ({} bytes)", bytes.len());
+        }
+        ranges.push((*start as usize, *end as usize));
+    }
+    ranges.sort();
+    let mut at = 0;
+    for (start, end) in ranges {
+        // What an earlier range already covered isn't fed twice.
+        let start = start.max(at);
+        if end < start {
+            continue;
+        }
+        feed(h, &bytes[at..start]);
+        feed(h, &vec![0; end + 1 - start]);
+        at = end + 1;
+    }
+    feed(h, &bytes[at..]);
+    Ok(())
+}
+
 /// Where the bytes of a memory region (`mem`) lie inside a save state, if they are there
 /// whole. `hint` is where they were last time, tried first.
 pub fn locate_region(state: &[u8], mem: &[u8], hint: Option<usize>) -> Option<usize> {
@@ -934,7 +973,7 @@ pub fn parse_region_offset(s: &str) -> Result<(String, u64)> {
 
 #[cfg(test)]
 mod hash_exclude_tests {
-    use super::mask_excluded;
+    use super::{hash_masked, mask_excluded};
     use crate::project::HashConfig;
 
     fn cfg(regions: &[&str], exclude: &[&str]) -> HashConfig {
@@ -989,6 +1028,22 @@ mod hash_exclude_tests {
         assert!(!exclude_covers(&hashed_out, &r(0x4F0, 0x500)));
         assert!(!exclude_covers(&hashed_out, &("VRAM".to_string(), 0, 1)), "another region's ranges don't count");
         assert!(!exclude_covers(&[], &r(0, 0)));
+    }
+
+    #[test]
+    fn hashing_in_place_is_hashing_the_masked_copy() {
+        let bytes: Vec<u8> = (0..700_000usize).map(|i| (i.wrapping_mul(2654435761) >> 9) as u8).collect();
+        let cases: [&[(&str, u64, u64)]; 5] = [&[], &[("RAM", 0, 9)], &[("ram", 300_000, 699_999)], &[("RAM", 5, 20), ("RAM", 10, 15), ("RAM", 18, 400_000), ("SRAM", 0, 3)], &[("RAM", 0, 699_999)]];
+        for case in cases {
+            let excluded: Vec<(String, u64, u64)> = case.iter().map(|(r, a, b)| (r.to_string(), *a, *b)).collect();
+            let mut copy = bytes.clone();
+            mask_excluded("RAM", &mut copy, &excluded).unwrap();
+            let mut h = blake3::Hasher::new();
+            hash_masked(&mut h, "RAM", &bytes, &excluded).unwrap();
+            assert_eq!(h.finalize(), blake3::hash(&copy), "{case:?}");
+        }
+        assert!(hash_masked(&mut blake3::Hasher::new(), "RAM", &bytes, &[("RAM".into(), 0, 700_000)]).is_err());
+        hash_masked(&mut blake3::Hasher::new(), "RAM", &[], &[("RAM".into(), 0, 700_000)]).unwrap();
     }
 
     #[test]

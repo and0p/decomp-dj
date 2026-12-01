@@ -139,6 +139,11 @@ impl Controls {
         self.hidden.contains(&key) || self.hidden_ports.contains(&key.port)
     }
 
+    /// Whether the project hides `port` (from 0) whole (`hidden = true`).
+    pub fn port_hidden(&self, port: u32) -> bool {
+        self.hidden_ports.contains(&port)
+    }
+
     /// Whether the core named `port`'s controls. When it didn't, show the usual ones.
     pub fn core_knows(&self, port: u32) -> bool {
         self.core.keys().any(|k| k.port == port)
@@ -181,6 +186,14 @@ mod tests {
         // Every control of the hidden port is hidden, named by the core or not.
         assert!(c.has(key(0, "B")) && !c.hidden(key(0, "A")));
         assert!(!c.has(key(1, "B")) && c.hidden(key(1, "B")) && c.hidden(key(1, "A")));
+        assert!(!c.port_hidden(0) && c.port_hidden(1));
+        // A stick direction the port labels is hidden with it.
+        let mut three = port(&[("RIGHT X-", "C Left")], &[]);
+        three.port = 3;
+        three.hidden = true;
+        let c = Controls::new(&core, &[three]);
+        let c_left = key(2, "RIGHT X-");
+        assert!(c.hidden(c_left) && !c.has(c_left));
     }
 
     #[test]

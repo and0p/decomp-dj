@@ -1,7 +1,7 @@
 //! Opening a project and its core, the settings kept in .local, and choosing a segment.
 
 use crate::strings as t;
-use crate::{agent, App, ending_sig, Job, record, trim_snapshots};
+use crate::{agent, App, ending_sig, Job, keys, record, trim_snapshots};
 use anyhow::Result;
 use dj_core::project::{Project, LocalConfig};
 use dj_core::player::{root_start_frame, Session};
@@ -46,7 +46,7 @@ impl App {
                 let n = col.segments.len();
                 self.max_memory_mb = col.settings().ok().and_then(|l| l.max_memory_mb).unwrap_or(512);
                 let local = col.settings().unwrap_or_default();
-                self.rec.bindings = record::Bindings::from_local(local.keyboard.as_ref());
+                self.rec.keymap = keys::Keymap::from_local(local.keyboard.as_ref());
                 self.rec.cfg = record::Settings::from_local(local.record.as_ref());
                 self.set_recording(false);
                 self.hydrating = None;

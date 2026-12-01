@@ -58,11 +58,11 @@ impl App {
         *e = (*e).min(from);
         self.roll.invalidate();
         let here = self.playhead();
+        if let Some(rec) = self.pb.as_mut().filter(|p| p.id == id).and_then(|p| p.rec.take()) {
+            self.keep_pass(rec);
+        }
         if let Some(pb) = &mut self.pb {
             if pb.id == id {
-                if let (Some(rec), Some(s)) = (pb.rec.take(), &mut self.session) {
-                    let _ = s.keep_snapshots(rec);
-                }
                 pb.snapshots.retain(|k, _| *k <= from);
                 pb.checkpoints = keep.into_iter().collect();
                 pb.checkpoint_miss = pb.checkpoint_miss.filter(|m| *m <= from);

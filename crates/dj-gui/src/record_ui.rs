@@ -136,10 +136,10 @@ impl App {
         let e = self.dirty_from.entry(id.to_string()).or_insert(from);
         *e = (*e).min(from);
         self.roll.invalidate();
-        let Some(pb) = &mut self.pb else { return };
-        if let (Some(rec), Some(s)) = (pb.rec.take(), &mut self.session) {
-            let _ = s.keep_snapshots(rec);
+        if let Some(rec) = self.pb.as_mut().and_then(|p| p.rec.take()) {
+            self.keep_pass(rec);
         }
+        let Some(pb) = &mut self.pb else { return };
         pb.snapshots.retain(|k, _| *k <= from);
         pb.checkpoints = keep.into_iter().collect();
         pb.checkpoint_miss = pb.checkpoint_miss.filter(|m| *m <= from);

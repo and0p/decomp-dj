@@ -28,6 +28,34 @@ impl App {
         }
     }
 
+    /// An edit cut the pass `rec` short: its snapshots go into the database now, or, while
+    /// playing (recording in real time, drawing as it plays), once playback stops.
+    pub(crate) fn keep_pass(&mut self, rec: dj_core::player::Recorder) {
+        if self.playing || self.rec.hold.is_some() {
+            self.play.kept.push(rec);
+            return;
+        }
+        if let Some(s) = &mut self.session {
+            if let Err(e) = s.keep_snapshots(rec) {
+                self.error(format!("Could not store this pass's snapshots: {e:#}"));
+            }
+        }
+    }
+
+    /// Writes the passes `keep_pass` held back, once nothing is playing.
+    pub(crate) fn write_kept_passes(&mut self) {
+        if self.play.kept.is_empty() || self.playing || self.rec.hold.is_some() || self.job.is_some() {
+            return;
+        }
+        for rec in std::mem::take(&mut self.play.kept) {
+            if let Some(s) = &mut self.session {
+                if let Err(e) = s.keep_snapshots(rec) {
+                    self.error(format!("Could not store a pass's snapshots: {e:#}"));
+                }
+            }
+        }
+    }
+
     /// Emulation > Light playback: kept in this machine's local.toml. The pass under way
     /// is ended either way (what it stored so far is kept), so the change holds from the
     /// frame shown; coverage counts again from here when it is turned off.

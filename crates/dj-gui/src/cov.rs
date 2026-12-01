@@ -594,7 +594,11 @@ impl App {
             self.cov.unique.clear();
             return;
         };
-        if self.cov.stale {
+        // Not while playing or holding a recording key: rebuilding the report is a pause the
+        // picture would show (a new undo step marks it stale, often mid-recording). It
+        // catches up once playback stops.
+        let busy = self.playing || self.rec.hold.is_some();
+        if self.cov.stale && !busy {
             let mut unsaved: std::collections::HashSet<String> = self.edited.iter().cloned().collect();
             unsaved.extend(col.drafts.iter().cloned());
             self.cov.rebuild(col, s, &unsaved);

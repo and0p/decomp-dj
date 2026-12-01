@@ -173,7 +173,11 @@ the play now, and in its last full pass if it is unsaved, so it stays the same o
 pass reaches the end and is recorded in the database ([database.md](database.md#in-the-gui)).
 The live part starts again when you select or edit a segment, undo or redo a change to it,
 and when playback continues into a child. It counts towards the project once the segment
-is saved and clean and its current content's pass is recorded.
+is saved and clean and its current content's pass is recorded. The counted part (from the
+database) isn't worked out again while playback runs or a recording key is held: an edit
+made then, such as the first frame a recording changes, updates it once playback stops, so
+the picture never pauses for it. The snapshots of a pass that such an edit cuts short are
+written to the database then too.
 
 **Functions tab.** The project's coverage from the local database, the same numbers as
 `dj summary`, and a function list that sorts by ROM order, most uncovered, least covered or

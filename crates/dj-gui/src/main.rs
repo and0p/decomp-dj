@@ -302,6 +302,9 @@ struct PlayState {
     /// "Play to": segments still to play through after the current one, and the last of them.
     route: Vec<String>,
     route_target: Option<String>,
+    /// Passes cut short by an edit while playing, whose snapshots go into the database once
+    /// playback stops (`App::keep_pass`): writing them is a pause the frame would show.
+    kept: Vec<dj_core::player::Recorder>,
 }
 
 impl Default for PlayState {
@@ -315,6 +318,7 @@ impl Default for PlayState {
             sticky_tip: None,
             route: vec![],
             route_target: None,
+            kept: vec![],
         }
     }
 }
@@ -932,6 +936,7 @@ impl eframe::App for App {
             }
         }
         self.work();
+        self.write_kept_passes();
         self.coverage_update(ctx.input(|i| i.time));
         self.play.update_sticky_tip(self.col.as_ref(), self.selected.as_deref());
         if self.job.is_some() || self.hydrating.as_ref().is_some_and(|h| !h.paused) {

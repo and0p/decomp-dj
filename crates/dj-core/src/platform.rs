@@ -109,6 +109,19 @@ const GPGX_GENESIS: ConsoleProfile = ConsoleProfile {
     ..NONE
 };
 
+/// How a core stores its `RAM` region, for typed reads in conditions
+/// (`condition::Layout`): Mupen64Plus keeps the N64's RDRAM in 32-bit words of the host's
+/// byte order, Genesis Plus GX the 68000's RAM in 16-bit ones. Other regions, and other
+/// cores, are bytes in the console's order (little-endian CPUs, all of them).
+pub fn ram_layout(core: &str, region: &str) -> crate::condition::Layout {
+    use crate::condition::Layout;
+    match (core, region) {
+        (c, "RAM") if c.starts_with("mupen64plus") => Layout { big_endian: true, word: 4 },
+        ("genesis plus gx", "RAM") => Layout { big_endian: true, word: 2 },
+        _ => Layout::BYTES_LE,
+    }
+}
+
 /// The profile for a core (a project's `[core] name`) playing this ROM, if dj has one.
 /// The ROM tells a Game Boy game from a GBA one on mGBA.
 pub fn for_core(core: &str, rom: Option<&[u8]>) -> Option<&'static ConsoleProfile> {

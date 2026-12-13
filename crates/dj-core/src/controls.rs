@@ -134,6 +134,14 @@ impl Controls {
         self.labels.get(&key).or_else(|| self.core.get(&key)).map(String::as_str)
     }
 
+    /// The input the project labels `name` on `port` (from 0), ignoring case and runs of
+    /// spaces: `C Up` on an N64 project is the right stick pushed up.
+    pub fn from_label(&self, port: u32, name: &str) -> Option<InputKey> {
+        let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_uppercase();
+        let want = norm(name);
+        self.labels.iter().find(|(k, l)| k.port == port && norm(l) == want).map(|(k, _)| *k)
+    }
+
     /// Whether the project hides `key`: by name, or with its whole port.
     pub fn hidden(&self, key: InputKey) -> bool {
         self.hidden.contains(&key) || self.hidden_ports.contains(&key.port)
@@ -232,6 +240,17 @@ mod tests {
         let none = Controls::new(&[], &[]);
         assert_eq!(none.label(b), None);
         assert!(!none.core_knows(0) && none.axes(0).is_empty());
+    }
+
+    #[test]
+    fn inputs_by_label() {
+        let c = Controls::new(&[], &[port(&[("B", "A"), ("Y", "B"), ("RIGHT Y-", "C Up")], &["A"])]);
+        let key = |name| control_from_name(0, name).unwrap();
+        assert_eq!(c.from_label(0, "a"), Some(key("B")));
+        assert_eq!(c.from_label(0, "B"), Some(key("Y")));
+        assert_eq!(c.from_label(0, "c  up"), Some(key("RIGHT Y-")));
+        assert_eq!(c.from_label(1, "A"), None);
+        assert_eq!(c.from_label(0, "START"), None);
     }
 
     #[test]

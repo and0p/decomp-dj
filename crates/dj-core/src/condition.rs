@@ -3,8 +3,8 @@
 //! A small expression language over memory and coverage:
 //!
 //! ```text
-//! RAM:0x44 >= 2                 a byte of a memory region
-//! u16(RAM:0x10) > 1000          two bytes, little-endian
+//! RAM:0x44 >= 2                 a byte of a memory region, as the core stores it
+//! u16(RAM:0x10) > 1000          a value in the console's byte order: u8 s8 u16 s16 u32 s32 f32
 //! ran(PRG:0x1F3A)               that ROM byte ran as an opcode since the call started
 //! frame >= 300                  frames since the call started
 //! RAM:0x44 == 2 && !(RAM:0x45 & 0x80)
@@ -12,18 +12,88 @@
 //!
 //! Operators, loosest first: `||`, `&&`, comparisons (`== != < <= > >=`), `|`, `&`, `+ -`,
 //! and the prefix `!` and `-`. Numbers are decimal or `0x` hex; true is 1, false is 0.
+//!
+//! A typed read (`s32(RAM:0x1599A8)`) reads the value the console's CPU would see at that
+//! address: in its byte order, through the core's way of storing the region
+//! ([`Layout`]). `f32` is rounded down to a whole number, since values are integers.
 
 use anyhow::{anyhow, bail, Result};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Expr {
     Num(i64),
-    Mem { region: String, addr: u64, width: u8 },
+    /// A bare `REGION:ADDR` is one byte as the core stores it (`kind` None); a typed read
+    /// is a value as the console sees it.
+    Mem { region: String, addr: u64, kind: Option<Kind> },
     Ran { region: String, offset: u64 },
     Frame,
     Not(Box<Expr>),
     Neg(Box<Expr>),
     Bin(Op, Box<Expr>, Box<Expr>),
+}
+
+/// The type of a typed read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    U8,
+    S8,
+    U16,
+    S16,
+    U32,
+    S32,
+    F32,
+}
+
+impl Kind {
+    const ALL: [(&'static str, Kind); 7] = [("u8", Kind::U8), ("s8", Kind::S8), ("u16", Kind::U16), ("s16", Kind::S16), ("u32", Kind::U32), ("s32", Kind::S32), ("f32", Kind::F32)];
+
+    pub fn from_name(s: &str) -> Option<Kind> {
+        Kind::ALL.iter().find(|(n, _)| *n == s).map(|(_, k)| *k)
+    }
+    pub fn name(self) -> &'static str {
+        Kind::ALL.iter().find(|(_, k)| *k == self).unwrap().0
+    }
+    pub fn size(self) -> u64 {
+        match self {
+            Kind::U8 | Kind::S8 => 1,
+            Kind::U16 | Kind::S16 => 2,
+            Kind::U32 | Kind::S32 | Kind::F32 => 4,
+        }
+    }
+    /// The value of `size()` bytes, most significant first.
+    fn value(self, be: &[u8]) -> f64 {
+        let u = be.iter().fold(0u64, |v, b| v << 8 | *b as u64);
+        match self {
+            Kind::U8 | Kind::U16 | Kind::U32 => u as f64,
+            Kind::S8 => u as u8 as i8 as f64,
+            Kind::S16 => u as u16 as i16 as f64,
+            Kind::S32 => u as u32 as i32 as f64,
+            Kind::F32 => f32::from_bits(u as u32) as f64,
+        }
+    }
+}
+
+/// How a core stores a memory region, for typed reads: the console's byte order, and
+/// whether the core keeps the region in words of the host's byte order (the N64's RDRAM in
+/// 32-bit words, the Genesis's 68000 RAM in 16-bit ones).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Layout {
+    pub big_endian: bool,
+    /// Bytes per host-order word; 1 when the bytes are in the console's order.
+    pub word: u64,
+}
+
+impl Layout {
+    pub const BYTES_LE: Layout = Layout { big_endian: false, word: 1 };
+
+    /// Where the console's byte `addr` is in the core's copy of the region.
+    pub fn stored(&self, addr: u64) -> u64 {
+        if self.word > 1 && cfg!(target_endian = "little") {
+            addr ^ (self.word - 1)
+        } else {
+            addr
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -47,6 +117,23 @@ pub trait Env {
     fn byte(&mut self, region: &str, addr: u64) -> Result<u8>;
     fn ran(&mut self, region: &str, offset: u64) -> bool;
     fn frame(&self) -> u64;
+    /// How the core stores `region`, for typed reads.
+    fn layout(&self, _region: &str) -> Layout {
+        Layout::BYTES_LE
+    }
+}
+
+/// A typed read at the console's address `addr`, as a float (exact for every kind).
+pub fn read_typed(env: &mut dyn Env, region: &str, addr: u64, kind: Kind) -> Result<f64> {
+    let l = env.layout(region);
+    let n = kind.size();
+    let mut be = Vec::with_capacity(n as usize);
+    for i in 0..n {
+        // Most significant byte first.
+        let a = if l.big_endian { addr + i } else { addr + n - 1 - i };
+        be.push(env.byte(region, l.stored(a))?);
+    }
+    Ok(kind.value(&be))
 }
 
 impl Expr {
@@ -63,12 +150,11 @@ impl Expr {
     pub fn eval(&self, env: &mut dyn Env) -> Result<i64> {
         Ok(match self {
             Expr::Num(n) => *n,
-            Expr::Mem { region, addr, width } => {
-                let mut v = 0i64;
-                for i in 0..*width as u64 {
-                    v |= (env.byte(region, addr + i)? as i64) << (8 * i);
-                }
-                v
+            Expr::Mem { region, addr, kind: None } => env.byte(region, *addr)? as i64,
+            Expr::Mem { region, addr, kind: Some(k) } => {
+                let v = read_typed(env, region, *addr, *k)?;
+                // NaN becomes 0; infinities saturate.
+                v.floor() as i64
             }
             Expr::Ran { region, offset } => env.ran(region, *offset) as i64,
             Expr::Frame => env.frame() as i64,
@@ -130,11 +216,27 @@ impl Expr {
         }
     }
 
+    /// The value as a float: a typed read keeps its fraction (`f32`), anything else is
+    /// `eval`'s whole number. For reporting values, not for conditions.
+    pub fn eval_f64(&self, env: &mut dyn Env) -> Result<f64> {
+        match self {
+            Expr::Mem { region, addr, kind: Some(k) } => read_typed(env, region, *addr, *k),
+            _ => Ok(self.eval(env)? as f64),
+        }
+    }
+
+    /// Whether the expression uses `ran(...)`.
+    pub fn uses_ran(&self) -> bool {
+        let mut v = vec![];
+        self.ran_refs(&mut v);
+        !v.is_empty()
+    }
+
     pub fn text(&self) -> String {
         match self {
             Expr::Num(n) => n.to_string(),
-            Expr::Mem { region, addr, width: 1 } => format!("{region}:{addr:#x}"),
-            Expr::Mem { region, addr, .. } => format!("u16({region}:{addr:#x})"),
+            Expr::Mem { region, addr, kind: None } => format!("{region}:{addr:#x}"),
+            Expr::Mem { region, addr, kind: Some(k) } => format!("{}({region}:{addr:#x})", k.name()),
             Expr::Ran { region, offset } => format!("ran({region}:{offset:#x})"),
             Expr::Frame => "frame".into(),
             Expr::Not(e) => format!("!{}", e.text()),
@@ -289,17 +391,21 @@ impl Parser {
         if lower == "frame" {
             return Ok(Expr::Frame);
         }
-        if lower == "ran" || lower == "u16" {
+        let kind = Kind::from_name(&lower);
+        if lower == "ran" || kind.is_some() {
             self.expect("(")?;
             let inner = self.peek().ok_or_else(|| anyhow!("{t}( needs an address"))?.to_string();
             self.i += 1;
             self.expect(")")?;
             let (region, addr) = region_addr(&inner)?;
-            return Ok(if lower == "ran" { Expr::Ran { region, offset: addr } } else { Expr::Mem { region, addr, width: 2 } });
+            return Ok(match kind {
+                None => Expr::Ran { region, offset: addr },
+                Some(k) => Expr::Mem { region, addr, kind: Some(k) },
+            });
         }
         if t.contains(':') {
             let (region, addr) = region_addr(&t)?;
-            return Ok(Expr::Mem { region, addr, width: 1 });
+            return Ok(Expr::Mem { region, addr, kind: None });
         }
         Ok(Expr::Num(num(&t)?))
     }
@@ -310,7 +416,7 @@ fn num(s: &str) -> Result<i64> {
         Some(h) => i64::from_str_radix(h, 16),
         None => s.parse(),
     };
-    r.map_err(|_| anyhow!("`{s}` is not a number, a memory reference (RAM:0x44) or ran(...)"))
+    r.map_err(|_| anyhow!("`{s}` is not a number, a memory reference (RAM:0x44, s32(RAM:0x10)) or ran(...)"))
 }
 
 fn region_addr(s: &str) -> Result<(String, u64)> {
@@ -325,6 +431,21 @@ mod tests {
     use super::*;
 
     struct E(Vec<u8>, u64);
+    struct Words(Vec<u8>, Layout);
+    impl Env for Words {
+        fn byte(&mut self, _r: &str, a: u64) -> Result<u8> {
+            Ok(self.0[a as usize])
+        }
+        fn ran(&mut self, _r: &str, _o: u64) -> bool {
+            false
+        }
+        fn frame(&self) -> u64 {
+            0
+        }
+        fn layout(&self, _r: &str) -> Layout {
+            self.1
+        }
+    }
     impl Env for E {
         fn byte(&mut self, _r: &str, a: u64) -> Result<u8> {
             Ok(self.0[a as usize])
@@ -349,5 +470,41 @@ mod tests {
         assert_eq!(t("RAM:1 + 1 - 3", &mut e), 0);
         assert!(Expr::parse("RAM:0x1 >=").is_err());
         assert_eq!(Expr::parse("RAM:0x1 >= 5").unwrap().distance(&mut e), Some(3));
+        // Little-endian bytes: typed reads as before.
+        assert_eq!(t("s16(RAM:0x3) == 0x8012", &mut e), 0);
+        assert_eq!(t("u16(RAM:0x3) == 0x8012", &mut e), 1);
+        assert_eq!(t("s8(RAM:0x4) == -128 && u8(RAM:4) == 128", &mut e), 1);
+        assert_eq!(Expr::parse("s32(RAM:0x10) > 3").unwrap().text(), "(s32(RAM:0x10) > 3)");
+        assert!(Expr::parse("u64(RAM:0)").is_err());
+    }
+
+    /// The N64's RDRAM as Mupen64Plus keeps it: 32-bit words in the host's byte order.
+    #[test]
+    fn big_endian_words() {
+        let words: [u32; 3] = [0x8015_9990, 0xFFFF_FFFE, 1.5f32.to_bits()];
+        let mut bytes = vec![];
+        for w in words {
+            bytes.extend(if cfg!(target_endian = "little") { w.to_le_bytes() } else { w.to_be_bytes() });
+        }
+        let mut e = Words(bytes, Layout { big_endian: true, word: 4 });
+        let v = |s: &str, e: &mut Words| Expr::parse(s).unwrap().eval(e).unwrap();
+        assert_eq!(v("u32(RAM:0)", &mut e), 0x8015_9990);
+        assert_eq!(v("u8(RAM:0)", &mut e), 0x80);
+        assert_eq!(v("u8(RAM:3)", &mut e), 0x90);
+        assert_eq!(v("u16(RAM:0)", &mut e), 0x8015);
+        assert_eq!(v("u16(RAM:2)", &mut e), 0x9990);
+        assert_eq!(v("s32(RAM:4)", &mut e), -2);
+        assert_eq!(v("s16(RAM:6)", &mut e), -2);
+        assert_eq!(v("f32(RAM:8)", &mut e), 1);
+        assert_eq!(Expr::parse("f32(RAM:8)").unwrap().eval_f64(&mut e).unwrap(), 1.5);
+        // A bare byte is as stored, not as the console sees it.
+        let stored = if cfg!(target_endian = "little") { 0x90 } else { 0x80 };
+        assert_eq!(v("RAM:0", &mut e), stored);
+        // 16-bit words (the Genesis).
+        let mut g = Words(vec![0x34, 0x12, 0x78, 0x56], Layout { big_endian: true, word: 2 });
+        if cfg!(target_endian = "little") {
+            assert_eq!(v("u16(RAM:0)", &mut g), 0x1234);
+            assert_eq!(v("u32(RAM:0)", &mut g), 0x1234_5678);
+        }
     }
 }

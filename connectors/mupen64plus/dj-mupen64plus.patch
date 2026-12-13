@@ -29,7 +29,7 @@ index 72aef3a..3936839 100644
  	$(LIBRETRO_COMM_DIR)/memmap/memalign.c \
  	$(ROOT_DIR)/custom/mupen64plus-core/plugin/emulate_game_controller_via_libretro.c \
 diff --git a/libretro/libretro.c b/libretro/libretro.c
-index 4a9f129..c715c44 100644
+index 4a9f129..93a9263 100644
 --- a/libretro/libretro.c
 +++ b/libretro/libretro.c
 @@ -56,6 +56,14 @@
@@ -99,7 +99,19 @@ index 4a9f129..c715c44 100644
  
         var.key = CORE_NAME "-aspect";
         var.value = NULL;
-@@ -2130,9 +2169,19 @@ size_t retro_get_memory_size(unsigned type)
+@@ -1780,6 +1819,11 @@ static void update_variables(bool startup)
+ 
+ static void format_saved_memory(void)
+ {
++    /* decomp-dj: a blank memory pak's serial comes from this generator, which is seeded
++     * from the clock only once emulation starts: unseeded the first time a core is loaded
++     * in a process, and left as the run before seeded it every time after. Put back to
++     * its unseeded state, power-on is the same on every load. */
++    memset(&l_mpk_idgen, 0, sizeof(l_mpk_idgen));
+     format_sram(saved_memory.sram);
+     format_eeprom(saved_memory.eeprom, EEPROM_MAX_SIZE);
+     format_flashram(saved_memory.flashram);
+@@ -2130,9 +2174,19 @@ size_t retro_get_memory_size(unsigned type)
      return 0;
  }
  
@@ -120,7 +132,7 @@ index 4a9f129..c715c44 100644
  }
  
  bool retro_serialize(void *data, size_t size)
-@@ -2144,6 +2193,10 @@ bool retro_serialize(void *data, size_t size)
+@@ -2144,6 +2198,10 @@ bool retro_serialize(void *data, size_t size)
     retro_savestate_result = 0;
  
     savestates_set_job(savestates_job_save, savestates_type_m64p, data);
@@ -131,7 +143,7 @@ index 4a9f129..c715c44 100644
  
     if (current_rdp_type == RDP_PLUGIN_GLIDEN64)
     {
-@@ -2165,6 +2218,19 @@ bool retro_serialize(void *data, size_t size)
+@@ -2165,6 +2223,19 @@ bool retro_serialize(void *data, size_t size)
        glsm_ctl(GLSM_CTL_STATE_UNBIND, NULL);
     }
  
@@ -151,7 +163,7 @@ index 4a9f129..c715c44 100644
     return !!retro_savestate_result;
  }
  
-@@ -2177,6 +2243,10 @@ bool retro_unserialize(const void *data, size_t size)
+@@ -2177,6 +2248,10 @@ bool retro_unserialize(const void *data, size_t size)
     retro_savestate_result = 0;
  
     savestates_set_job(savestates_job_load, savestates_type_m64p, data);
@@ -162,7 +174,7 @@ index 4a9f129..c715c44 100644
  
     if (current_rdp_type == RDP_PLUGIN_GLIDEN64)
     {
-@@ -2198,6 +2268,19 @@ bool retro_unserialize(const void *data, size_t size)
+@@ -2198,6 +2273,19 @@ bool retro_unserialize(const void *data, size_t size)
        glsm_ctl(GLSM_CTL_STATE_UNBIND, NULL);
     }
  
@@ -182,7 +194,7 @@ index 4a9f129..c715c44 100644
     return true;
  }
  
-@@ -2277,8 +2360,25 @@ void retro_cheat_set(unsigned index, bool enabled, const char* codeLine)
+@@ -2277,8 +2365,25 @@ void retro_cheat_set(unsigned index, bool enabled, const char* codeLine)
      cheat_set_enabled(&g_cheat_ctx, name, enabled);
  }
  

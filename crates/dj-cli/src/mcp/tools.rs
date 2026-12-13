@@ -562,7 +562,8 @@ fn play_defs() -> Vec<ToolDef> {
     use Allow::*;
     let session = json!({"type": "string", "description": "Session id from open_session (optional when only one is open)"});
     let shot = json!({"type": "boolean", "description": "Also return a screenshot of the last frame"});
-    let buttons = json!({"type": "array", "items": {"type": "string"}, "description": "Joypad buttons: A, B, SELECT, START, UP, DOWN, LEFT, RIGHT (P2 A for port 2)"});
+    let buttons = json!({"type": "array", "items": {"type": "string"}, "description": "Buttons by the project's names for them first (config.toml [[ports]] labels: on an N64 project A, B, Z, L, R, C Up, C Down, C Left, C Right), else joypad buttons as libretro names them (A, B, SELECT, START, UP, DOWN, LEFT, RIGHT), else a whole input without its value (JOYPAD B, ANALOG RIGHT Y-). P2 A for port 2"});
+    let watch = json!({"description": "Values to read after the call, returned as `values`: an object of names to expressions ({\"state\": \"s32(RAM:0x1599A8)\", \"x\": \"f32(RAM:0x159A80)\"}) or a list of expressions. Expressions are as in conditions, without ran(); f32 keeps its fraction", "oneOf": [{"type": "object", "additionalProperties": {"type": "string"}}, {"type": "array", "items": {"type": "string"}}]});
     let draft = json!({"type": "string", "description": "Draft id or unique prefix"});
     let text = json!({"type": "string", "description": "Segment body lines, `<frame> <command>`, frames counted from the start of the chunk: `0 P1 JOYPAD RIGHT 1`, `40 P1 JOYPAD RIGHT 0`, `10 [EVENT] note`. Held inputs stay held until released."});
     let addr = json!({"type": "string", "description": ADDR});
@@ -582,12 +583,18 @@ fn play_defs() -> Vec<ToolDef> {
         ToolDef { name: "sessions", description: "Open sessions with their drafts and frames.", schema: props(json!({}), &[]), allow: Draft },
         ToolDef {
             name: "step",
-            description: "Advance the session. frames=N runs N frames (pressing `press` for them, released after). until=<condition> with max_frames runs at full speed until the condition holds or max_frames pass (not an error): conditions look like `RAM:0x44 >= 2`, `u16(RAM:0x10) > 1000`, `ran(SymbolName)`, `frame >= 300`, combined with && || !. Returns the frame, inputs held, ticks, new coverage (instructions no segment had run, by function) and, for until, whether it held and the values seen.",
-            schema: props(json!({"session": session.clone(), "frames": {"type": "integer"}, "press": buttons.clone(), "until": {"type": "string"}, "max_frames": {"type": "integer"}, "screenshot": shot.clone()}), &[]),
+            description: "Advance the session. frames=N runs N frames (pressing `press` for them, released after). until=<condition> with max_frames runs at full speed until the condition holds or max_frames pass (not an error): conditions look like `RAM:0x44 >= 2` (a byte as the core stores it), `s32(RAM:0x1599A8) == 10` (a value as the console's CPU sees it: u8 s8 u16 s16 u32 s32 f32, f32 rounded down), `ran(SymbolName)`, `frame >= 300`, combined with && || !. Returns the frame, inputs held, ticks, new coverage (instructions no segment had run, by function) and, for until, whether it held and the values seen.",
+            schema: props(json!({"session": session.clone(), "frames": {"type": "integer"}, "press": buttons.clone(), "until": {"type": "string"}, "max_frames": {"type": "integer"}, "screenshot": shot.clone(), "watch": watch.clone()}), &[]),
             allow: Draft,
         },
-        ToolDef { name: "hold", description: "Press buttons from the current frame until released.", schema: props(json!({"session": session.clone(), "buttons": buttons.clone()}), &["buttons"]), allow: Draft },
-        ToolDef { name: "release", description: "Release buttons (all held ones when none are given).", schema: props(json!({"session": session.clone(), "buttons": buttons.clone()}), &[]), allow: Draft },
+        ToolDef { name: "hold", description: "Press buttons from the current frame until released.", schema: props(json!({"session": session.clone(), "buttons": buttons.clone(), "watch": watch.clone()}), &["buttons"]), allow: Draft },
+        ToolDef { name: "release", description: "Release buttons (all held ones when none are given).", schema: props(json!({"session": session.clone(), "buttons": buttons.clone(), "watch": watch.clone()}), &[]), allow: Draft },
+        ToolDef {
+            name: "values",
+            description: "Read values now, without running a frame: `watch` as on step (names to expressions such as s32(RAM:0x1599A8) or f32(RAM:0x159A80)). Returns the frame, inputs held and `values`.",
+            schema: props(json!({"session": session.clone(), "watch": watch.clone()}), &["watch"]),
+            allow: Draft,
+        },
         ToolDef { name: "screenshot", description: "The picture after the last frame run.", schema: props(json!({"session": session.clone()}), &[]), allow: Draft },
         ToolDef {
             name: "read_memory",
@@ -601,11 +608,11 @@ fn play_defs() -> Vec<ToolDef> {
             schema: props(json!({"session": session.clone(), "region": {"type": "string"}, "addr": {"type": "integer"}, "bytes": {"type": "array", "items": {"type": "integer"}}}), &["addr", "bytes"]),
             allow: Draft,
         },
-        ToolDef { name: "rewind", description: "Go back to a frame of the draft without changing it (cheap: the session keeps snapshots). Writing inputs there cuts the draft at that frame.", schema: props(json!({"session": session.clone(), "frame": {"type": "integer"}, "screenshot": shot.clone()}), &["frame"]), allow: Draft },
+        ToolDef { name: "rewind", description: "Go back to a frame of the draft without changing it (cheap: the session keeps snapshots). Writing inputs there cuts the draft at that frame.", schema: props(json!({"session": session.clone(), "frame": {"type": "integer"}, "screenshot": shot.clone(), "watch": watch.clone()}), &["frame"]), allow: Draft },
         ToolDef {
             name: "play_text",
-            description: "Write a chunk of segment body at the session's frame (cutting the draft there) and play it. The fastest way to try an input pattern.",
-            schema: props(json!({"session": session.clone(), "text": text.clone(), "frames": {"type": "integer", "description": "How many frames the chunk lasts"}, "screenshot": shot.clone()}), &["text", "frames"]),
+            description: "Write a chunk of segment body at the session's frame (cutting the draft there) and play it. The fastest way to try an input pattern. With until, stops after the first frame where the condition holds (the rest of the chunk stays in the draft past the cursor; writing cuts it).",
+            schema: props(json!({"session": session.clone(), "text": text.clone(), "frames": {"type": "integer", "description": "How many frames the chunk lasts"}, "until": {"type": "string", "description": "A condition, as on step"}, "screenshot": shot.clone(), "watch": watch.clone()}), &["text", "frames"]),
             allow: Draft,
         },
         ToolDef { name: "branch", description: "Copy the session's draft up to its current frame into a new kept draft, to keep a point worth returning to.", schema: props(json!({"session": session.clone(), "title": {"type": "string"}}), &[]), allow: Draft },

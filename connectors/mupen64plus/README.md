@@ -26,6 +26,14 @@ code is still to come
   instruction it executes, delay slots included, with the host pointer it fetched the word
   from; the connector turns that into an RDRAM offset and sets `0x01` on the first byte and
   `0x02` on the other three. Fetches outside RDRAM (the boot code) are ignored.
+- **Power-on is the same on every load.** A blank memory pak gets a serial from a generator
+  that Mupen64Plus seeds from the clock, but only once emulation starts, after the paks
+  are formatted. So the first time a core is loaded in a process the serial is always the
+  same, and every later load in that process (dj-gui loads the core again when a project
+  is made, opened or its settings saved) got one from the run before's clock: save memory,
+  and with it a root segment's hashes, differed from session to session. `format_saved_memory`
+  now puts the generator back to its unseeded state first, so every load gives the first
+  load's serial and hashes recorded with a first load still match.
 - **Save states line up with frames.** Unpatched, `retro_serialize` and
   `retro_unserialize` run the emulation until the next vertical interrupt after the job is
   done, so every save or load runs one extra frame. With dj driving the core,

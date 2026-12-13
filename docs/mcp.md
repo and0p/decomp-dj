@@ -139,12 +139,13 @@ its **draft**, so nothing played is lost and any moment can be saved.
 | Tool | What it does |
 | --- | --- |
 | `open_session(from, frame?)` | From a segment: a new draft, either a child at the segment's end (the default) or, with `frame` inside the segment, an alternative that shares its first frames (stored snapshots get it there fast). From a draft: continues it, with the cursor at `frame` or its end |
-| `step(frames=1, press?)` | Runs frames, pressing `press` (`["A", "RIGHT"]`, `P2 A` for port 2) for them and releasing afterwards |
+| `step(frames=1, press?)` | Runs frames, pressing `press` ([buttons](#buttons): `["A", "RIGHT"]`, `P2 A` for port 2) for them and releasing afterwards |
 | `step(until, max_frames)` | Runs at full speed until a [condition](#conditions) holds, or `max_frames` pass |
 | `hold(buttons)`, `release(buttons?)` | Press until released; `release` with no buttons releases all |
-| `play_text(text, frames)` | Writes a chunk of segment body at the cursor and plays it |
+| `play_text(text, frames, until?)` | Writes a chunk of segment body at the cursor and plays it. With `until`, stops after the first frame where the condition holds; the rest of the chunk stays in the draft past the cursor, and writing there cuts it |
+| `values(watch)` | Reads [watched values](#watching-values) now, without running a frame |
 | `screenshot()` | The picture after the last frame run |
-| `read_memory(region, addr, len)` | Bytes of `RAM` (default), `SRAM`, `VRAM` or `BUS` (the CPU address space) |
+| `read_memory(region, addr, len)` | Bytes of `RAM` (default), `SRAM`, `VRAM` or `BUS` (the CPU address space), as the core stores them |
 | `poke(region, addr, bytes)` | Writes now and records a `[WRITE]` line, which makes the draft poked |
 | `rewind(frame)` | Goes back without changing the draft; the session keeps a snapshot every 10 frames, so this is cheap |
 | `branch(title?)` | Copies the draft up to the cursor into a new draft, to keep a point worth returning to |
@@ -162,18 +163,66 @@ no counting segment had run (and that this session hadn't yet), by function, suc
 
 ### Conditions
 
-`step(until=...)` and `seek_goal` take a small expression language:
+`step(until=...)`, `play_text(until=...)` and `seek_goal` take a small expression language:
 
 ```
-RAM:0x44 >= 2                    a byte of a memory region (RAM, SRAM, VRAM, BUS)
-u16(RAM:0x10) > 1000             two bytes, little-endian
+RAM:0x44 >= 2                    a byte of a memory region (RAM, SRAM, VRAM, BUS), as the core stores it
+u16(RAM:0x10) > 1000             a value as the console's CPU sees it: u8 s8 u16 s16 u32 s32 f32
+s32(RAM:0x1599A4) == 0x22        (No Mercy: player 1's action state)
 ran(practiceDoClick+0x2b)        that code ran as an opcode since the call started
 frame >= 300                     frames since the call started
 RAM:0x44 == 2 && !(RAM:0x45 & 0x80)
 ```
 
 Operators, loosest first: `||`, `&&`, comparisons, `|`, `&`, `+ -`, prefix `!` and `-`.
-Numbers are decimal or `0x` hex.
+Numbers are decimal or `0x` hex. Values are whole numbers: `f32` is rounded down, so
+`f32(...) >= 100` means what it says, and `f32(...) > 100` means at least 101.
+
+**Typed reads and byte order.** A typed read takes the console's address within the region
+and reads in the console's byte order, through however the core stores the region. Most
+consoles dj plays are little-endian and their cores store bytes in order, so there it is
+plain little-endian. Two cores keep `RAM` in words of the host's byte order instead:
+
+| Core | `RAM` | A typed read |
+| --- | --- | --- |
+| Mupen64Plus-Next | The N64's RDRAM by physical address, in 32-bit words | Big-endian. `RAM:` offset = the KSEG0 address minus `0x80000000`: `s32(RAM:0x1599A4)` is the word at `0x801599A4` |
+| Genesis Plus GX | The 68000's 64 KB, in 16-bit words | Big-endian, at the 68000's address minus `0xFF0000` |
+
+A bare byte (`RAM:0x44`), `read_memory`, `poke` and `[WRITE]` lines stay in the core's
+order: on those two cores, on a little-endian machine, the console's byte `A` is stored at
+`A ^ 3` (N64) or `A ^ 1` (Genesis). Use `u8(...)` for a byte at the console's address.
+Until typed reads came in, `u16(...)` read two stored bytes little-endian on every core.
+
+### Watching values
+
+`step`, `play_text`, `rewind`, `hold`, `release` and `values` take `watch`: expressions to
+read once the call is done, returned as `values`. Give names to expressions, or a list (each
+expression is its own name):
+
+```json
+{"frames": 20, "press": ["RIGHT"],
+ "watch": {"state": "s32(RAM:0x1599A4)", "x": "f32(RAM:0x159A8C)", "z": "f32(RAM:0x159A94)"}}
+```
+
+returns, with the usual frame and inputs held,
+`"values": {"state": 1, "x": -144.71, "z": 199.63}`. `f32` keeps its fraction here; every
+other value is a whole number. Expressions are as in conditions, without `ran(...)`. A bot
+that reads the game's state every few frames needs one call per decision this way, not two.
+
+### Buttons
+
+`press`, `hold` and `release` take buttons by name, tried in this order:
+
+1. The project's labels (`[[ports]]` in `config.toml`, [config.md](config.md#naming-the-controls)):
+   on an N64 project `A`, `B`, `Z`, `L`, `R`, `C Up`, `C Down`, `C Left` and `C Right`. A label on a
+   stick's direction pushes the stick all the way (`C Up` is `P1 ANALOG RIGHT Y -32767`).
+2. A joypad button as libretro names it: `A`, `B`, `UP`, `START`.
+3. A whole input without its value: `JOYPAD B`, `ANALOG RIGHT Y-`, `ANALOG LEFT X` (all the
+   way right).
+
+So on an N64 project `A` is the N64's A button (libretro's `B`), and `JOYPAD A` is libretro's
+`A`, which the core doesn't read. `P2 C Up` is port 2. The draft records libretro's names, as
+every segment does.
 
 `max_frames` is required for every call that runs until a condition. Reaching it is a normal
 result, not an error: the call returns where it stopped, `condition_met: false`, the values
@@ -286,7 +335,7 @@ or sharing your view.
 
 ## Limits
 
-- Buttons are joypad buttons; other devices (mice, analog sticks) go through `play_text` with segment lines.
+- Buttons are joypad buttons, labelled inputs and stick directions pushed all the way; a stick at any other position, and other devices (mice), go through `play_text` with segment lines.
 - Fuzzing and goal searches press joypad buttons at random; they know nothing about the game.
 - Traces are for the 6502 (Mesen), the 65816 (Mesen-S), MIPS (Mupen64Plus), the SM83 (SameBoy: RGBDS syntax, registers A and F) and the 68000 (Genesis Plus GX); the mGBA connector has no trace hook. 65816 lines show the low bytes of A, X, Y and S. The MIPS disassembly covers loads, stores, jumps, branches and integer arithmetic, and prints the rest as `.word`. The 68000's covers every instruction, from the four bytes a trace keeps of each: an operand after them (an absolute long address, say) shows as `…`. `calls` is 6502 only.
 - The GUI follows and shares through files, a second or so behind. It can't hand its own running core to an agent; the agent opens its own session at the same point.

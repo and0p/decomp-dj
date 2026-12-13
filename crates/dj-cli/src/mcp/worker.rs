@@ -105,7 +105,8 @@ impl Worker {
                 let lines: Vec<String> = a.get("lines").and_then(|l| l.as_array()).map(|l| l.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
                 self.write_lines(&lines)?;
                 self.save_tape()?;
-                self.where_am_i()
+                let v = self.where_am_i()?;
+                self.with_watch(a, v)
             }
             "poke" => self.poke(a),
             "read" => self.read(a),
@@ -113,7 +114,8 @@ impl Worker {
             "rewind" => {
                 let f = arg_u64(a, "frame").ok_or_else(|| anyhow!("missing frame"))?;
                 self.rewind(f)?;
-                self.where_am_i()
+                let v = self.where_am_i()?;
+                self.with_watch(a, v)
             }
             "truncate" => {
                 let f = arg_u64(a, "frame").ok_or_else(|| anyhow!("missing frame"))?;
@@ -121,7 +123,10 @@ impl Worker {
                 self.save_tape()?;
                 self.where_am_i()
             }
-            "where" => self.where_am_i(),
+            "where" => {
+                let v = self.where_am_i()?;
+                self.with_watch(a, v)
+            }
             "hash" => {
                 let col = &self.col;
                 Ok(json!(self.s.as_mut().ok_or_else(|| anyhow!("no session"))?.state_hash(col)?))
@@ -303,7 +308,7 @@ impl Worker {
                 t.last_shot = Some((t.cursor, fr));
             }
             if let Some(c) = cond {
-                let mut env = SessionEnv { s, frame: t.cursor - start_cursor };
+                let mut env = SessionEnv { s, frame: t.cursor - start_cursor, core: &col.config.core.name };
                 for (o, r) in observed.iter_mut().zip(&refs) {
                     let v = r.eval(&mut env)?;
                     o.first.get_or_insert(v);
@@ -380,10 +385,11 @@ impl Worker {
         Ok(v)
     }
 
-    /// `step`: `frames` frames (or until `until`, at most `max_frames`), pressing `press`
-    /// (body commands) for them and releasing those afterwards.
+    /// `step`: `frames` frames (or until `until`, at most `max_frames`), writing the input
+    /// lines `press` (without frame numbers) first and `release` afterwards.
     fn step(&mut self, a: &Value) -> Result<Value> {
-        let press: Vec<String> = a.get("press").and_then(|l| l.as_array()).map(|l| l.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+        let lines = |k: &str| -> Vec<String> { a.get(k).and_then(|l| l.as_array()).map(|l| l.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default() };
+        let (press, release) = (lines("press"), lines("release"));
         let until = a.get("until").and_then(|u| u.as_str()).map(Expr::parse).transpose()?;
         let n = match &until {
             Some(_) => arg_u64(a, "max_frames").ok_or_else(|| anyhow!("until needs max_frames"))?,
@@ -391,14 +397,35 @@ impl Worker {
         };
         let shot = a.get("screenshot").and_then(|b| b.as_bool()).unwrap_or(false);
         if !press.is_empty() {
-            self.write_lines(&press.iter().map(|p| format!("{p} 1")).collect::<Vec<_>>())?;
+            self.write_lines(&press)?;
         }
         let r = self.run(n, until.as_ref(), shot)?;
-        if !press.is_empty() {
-            self.write_lines_at_cursor_keep(&press.iter().map(|p| format!("{p} 0")).collect::<Vec<_>>())?;
+        if !release.is_empty() {
+            self.write_lines_at_cursor_keep(&release)?;
         }
         self.save_tape()?;
-        self.summary(r, until.is_some())
+        let v = self.summary(r, until.is_some())?;
+        self.with_watch(a, v)
+    }
+
+    /// Adds `watch` to a reply: each `[name, expression]` of the call's `watch` argument,
+    /// evaluated now (after the frames the call ran), under `values`. Typed reads keep their
+    /// fraction (`f32`); anything else is a whole number.
+    fn with_watch(&mut self, a: &Value, mut v: Value) -> Result<Value> {
+        let Some(list) = a.get("watch").and_then(|w| w.as_array()).filter(|l| !l.is_empty()) else { return Ok(v) };
+        let mut out = serde_json::Map::new();
+        let s = self.s.as_mut().ok_or_else(|| anyhow!("no session"))?;
+        let mut env = SessionEnv { s, frame: 0, core: &self.col.config.core.name };
+        for pair in list {
+            let (Some(name), Some(text)) = (pair.get(0).and_then(|x| x.as_str()), pair.get(1).and_then(|x| x.as_str())) else { bail!("internal: watch entries are [name, expression]") };
+            let e = Expr::parse(text).with_context(|| format!("watch `{name}`"))?;
+            let x = e.eval_f64(&mut env).with_context(|| format!("watch `{name}`"))?;
+            out.insert(name.to_string(), if x.fract() == 0.0 && x.abs() < 9.0e15 { json!(x as i64) } else { json!(x) });
+        }
+        if let Some(o) = v.as_object_mut() {
+            o.insert("values".into(), Value::Object(out));
+        }
+        Ok(v)
     }
 
     /// `text`: writes a chunk at the cursor (cutting the tape there) and plays it. With
@@ -424,7 +451,8 @@ impl Worker {
         self.deadline = None;
         let r = r?;
         self.save_tape()?;
-        self.summary(r, until.is_some())
+        let v = self.summary(r, until.is_some())?;
+        self.with_watch(a, v)
     }
 
     /// Cuts the tape at the cursor, so new lines go there.
@@ -810,6 +838,8 @@ struct Observed {
 struct SessionEnv<'a> {
     s: &'a mut Session,
     frame: u64,
+    /// The project's core, for how it stores memory.
+    core: &'a str,
 }
 
 impl Env for SessionEnv<'_> {
@@ -822,6 +852,9 @@ impl Env for SessionEnv<'_> {
     }
     fn frame(&self) -> u64 {
         self.frame
+    }
+    fn layout(&self, region: &str) -> dj_core::condition::Layout {
+        dj_core::platform::ram_layout(self.core, region)
     }
 }
 

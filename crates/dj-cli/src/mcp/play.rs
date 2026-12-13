@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command as Proc, Stdio};
 use std::time::{Duration, Instant};
 
+use dj_core::controls::Controls;
 use dj_core::format::Segment;
 use dj_core::query::ProjectQueries;
 
@@ -113,23 +114,70 @@ fn now_text() -> String {
     t.to_string()
 }
 
-/// A button list as body commands: `A`, `UP`, `P2 START` -> `P1 JOYPAD A` ...
-fn buttons(list: &[String]) -> Result<Vec<String>> {
+/// One button of a `press`, `hold` or `release` list, as the input lines that press and
+/// release it (without frame numbers).
+#[derive(Clone, Debug, PartialEq)]
+struct Button {
+    on: String,
+    off: String,
+}
+
+/// A button list as input lines. Each name is, first, one of the project's labels
+/// (`[[ports]]` in config.toml: on an N64 project `A`, `B`, `Z` and `C Up`, a stick
+/// direction pushed all the way), else a libretro joypad button (`A`, `UP`), else a whole
+/// input without its value (`JOYPAD B`, `ANALOG LEFT X`). `P2 ...` is port 2.
+fn buttons(list: &[String], controls: &Controls) -> Result<Vec<Button>> {
+    use dj_core::format::{input_text, parse_body_line, Command};
     list.iter()
         .map(|b| {
             let b = b.trim();
             let (port, name) = match b.split_once(char::is_whitespace) {
-                Some((p, n)) if p.to_ascii_uppercase().starts_with('P') => (p.to_ascii_uppercase(), n.trim().to_ascii_uppercase()),
-                _ => ("P1".to_string(), b.to_ascii_uppercase()),
+                Some((p, n)) if p.len() > 1 && p[..1].eq_ignore_ascii_case("P") && p[1..].parse::<u32>().is_ok_and(|n| n >= 1) => (p[1..].parse::<u32>().unwrap() - 1, n.trim()),
+                _ => (0, b),
             };
-            let cmd = if name.contains(' ') { format!("{port} {name}") } else { format!("{port} JOYPAD {name}") };
-            dj_core::format::parse_body_line(&format!("0 {cmd} 1")).with_context(|| format!("button `{b}`"))?;
-            Ok(cmd)
+            if let Some(key) = controls.from_label(port, name) {
+                return Ok(Button { on: input_text(key, 1), off: input_text(key, 0) });
+            }
+            let up = name.to_ascii_uppercase();
+            let cmd = if up.contains(' ') { format!("P{} {up}", port + 1) } else { format!("P{} JOYPAD {up}", port + 1) };
+            let on = format!("{cmd} 1");
+            match parse_body_line(&format!("0 {on}")) {
+                Ok((_, Command::Input { key, .. })) => Ok(Button { on: input_text(key, if dj_core::controls::is_axis(key) { dj_core::format::STICK_FULL } else { 1 }), off: input_text(key, 0) }),
+                Ok(_) => bail!("button `{b}` is not an input"),
+                Err(e) => Err(e).with_context(|| format!("button `{b}`: not one of the project's labels or a joypad button")),
+            }
         })
         .collect()
 }
 
+/// A tool's `watch`: an object of names to expressions, or a list of expressions (each
+/// its own name). As `[name, expression]` pairs for the worker, checked here.
+fn watch_list(a: &Args) -> Result<Vec<(String, String)>> {
+    let out: Vec<(String, String)> = match a.get("watch") {
+        None => return Ok(vec![]),
+        Some(Value::Object(m)) => m.iter().map(|(k, v)| v.as_str().map(|e| (k.clone(), e.to_string())).ok_or_else(|| anyhow!("watch `{k}` must be an expression (a string)"))).collect::<Result<_>>()?,
+        Some(Value::Array(l)) => l.iter().map(|v| v.as_str().map(|e| (e.to_string(), e.to_string())).ok_or_else(|| anyhow!("watch must hold expressions (strings)"))).collect::<Result<_>>()?,
+        Some(Value::String(e)) => vec![(e.clone(), e.clone())],
+        Some(_) => bail!("watch must be an object of names to expressions, or a list of expressions"),
+    };
+    if out.len() > 256 {
+        bail!("at most 256 watch expressions");
+    }
+    for (name, e) in &out {
+        let x = dj_core::condition::Expr::parse(e).with_context(|| format!("watch `{name}`"))?;
+        if x.uses_ran() {
+            bail!("watch `{name}`: ran(...) is for conditions, not watches");
+        }
+    }
+    Ok(out)
+}
+
 impl Server {
+    /// The project's names for its inputs (`[[ports]]` labels), for button lists.
+    fn controls(&mut self) -> Result<Controls> {
+        Ok(Controls::new(&[], &self.project()?.col.config.ports))
+    }
+
     fn util(&mut self) -> Result<&mut WorkerProc> {
         if self.util.is_none() {
             self.util = Some(WorkerProc::spawn(&self.dir)?);
@@ -309,7 +357,9 @@ impl Server {
             }
             "step" => {
                 let shot = a.bool_or("screenshot", false)?;
-                let press = buttons(&a.strings("press")?)?;
+                let controls = self.controls()?;
+                let press = buttons(&a.strings("press")?, &controls)?;
+                let watch = watch_list(a)?;
                 let until = a.opt_str("until")?;
                 let max = a.opt_u64("max_frames")?;
                 let frames = a.opt_u64("frames")?;
@@ -324,22 +374,24 @@ impl Server {
                     bail!("at most 100000 frames per step");
                 }
                 let (sid, s) = self.sess(a)?;
-                let v = s.worker.call("step", json!({"frames": frames.unwrap_or(1), "press": press, "until": until, "max_frames": max, "screenshot": shot}))?;
+                let (on, off): (Vec<String>, Vec<String>) = press.into_iter().map(|b| (b.on, b.off)).unzip();
+                let v = s.worker.call("step", json!({"frames": frames.unwrap_or(1), "press": on, "release": off, "until": until, "max_frames": max, "screenshot": shot, "watch": watch}))?;
                 self.with_shot(&sid, v, shot)?
             }
             "hold" | "release" => {
-                let mut list = buttons(&a.strings("buttons")?)?;
+                let controls = self.controls()?;
+                let list = buttons(&a.strings("buttons")?, &controls)?;
+                let watch = watch_list(a)?;
                 let (sid, s) = self.sess(a)?;
-                let value = if name == "hold" { 1 } else { 0 };
-                if name == "release" && list.is_empty() {
+                let mut lines: Vec<String> = list.into_iter().map(|b| if name == "hold" { b.on } else { b.off }).collect();
+                if name == "release" && lines.is_empty() {
                     let w = s.worker.call("where", json!({}))?;
-                    list = w["held"].as_array().map(|h| h.iter().filter_map(|x| x.as_str().map(|t| t.rsplit_once(' ').map(|(c, _)| c.to_string()).unwrap_or_default())).collect()).unwrap_or_default();
+                    lines = w["held"].as_array().map(|h| h.iter().filter_map(|x| x.as_str().and_then(|t| t.rsplit_once(' ').map(|(c, _)| format!("{c} 0")))).collect()).unwrap_or_default();
                 }
-                if list.is_empty() {
+                if lines.is_empty() {
                     bail!("{name} needs buttons");
                 }
-                let lines: Vec<String> = list.iter().map(|b| format!("{b} {value}")).collect();
-                let v = s.worker.call("lines", json!({"lines": lines}))?;
+                let v = s.worker.call("lines", json!({"lines": lines, "watch": watch}))?;
                 let _ = sid;
                 Reply::Json(v)
             }
@@ -370,17 +422,31 @@ impl Server {
             "rewind" => {
                 let frame = a.u64("frame")?;
                 let shot = a.bool_or("screenshot", false)?;
+                let watch = watch_list(a)?;
                 let (sid, s) = self.sess(a)?;
-                let v = s.worker.call("rewind", json!({"frame": frame}))?;
+                let v = s.worker.call("rewind", json!({"frame": frame, "watch": watch}))?;
                 self.with_shot(&sid, v, shot)?
             }
             "play_text" => {
                 let text = a.str("text")?;
                 let frames = a.u64("frames")?;
                 let shot = a.bool_or("screenshot", false)?;
+                let watch = watch_list(a)?;
+                let until = match a.opt_str("until")? {
+                    Some(u) => Some(self.resolve_condition(&u)?),
+                    None => None,
+                };
                 let (sid, s) = self.sess(a)?;
-                let v = s.worker.call("text", json!({"text": text, "frames": frames, "screenshot": shot}))?;
+                let v = s.worker.call("text", json!({"text": text, "frames": frames, "screenshot": shot, "watch": watch, "until": until}))?;
                 self.with_shot(&sid, v, shot)?
+            }
+            "values" => {
+                let watch = watch_list(a)?;
+                if watch.is_empty() {
+                    bail!("values needs watch");
+                }
+                let (_, s) = self.sess(a)?;
+                Reply::Json(s.worker.call("where", json!({"watch": watch}))?)
             }
             "branch" => {
                 let (_, s) = self.sess(a)?;

@@ -3,9 +3,6 @@ id: dc807bed-b0ff-4003-a35d-c51db839a6a1
 parent: 593fb2b6-aa55-4ae7-a932-f242a9727a8d
 title: Cycle through levels and heights
 frames: 300
-start-frame: 700
-start-hash: c222beb5599e575cbe81304fe847c040
-end-hash: 0bb5084cc0d6f248c127184e9cf21b80
 ---
 0 [EVENT] Level grid
 5 P1 JOYPAD RIGHT 1

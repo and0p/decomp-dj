@@ -59,21 +59,42 @@ pub(crate) fn new_root(dir: &Path, title: &str, frames: u64, snapshot: Option<&P
     Ok(())
 }
 
+/// `dj status`: the tree, with the one status each segment has (docs/concepts.md, "Status").
 pub(crate) fn status(dir: &Path) -> Result<()> {
+    use dj_core::project::{LocalPass, Standing};
     let col = Project::open(dir)?;
-    let mut counts = BTreeMap::new();
+    // What this machine has played, when it has a local database. No core is loaded here to
+    // name the current setup, so it is the one played last, as for `dj summary`.
+    let local = cache::Cache::open_existing(&col).ok().and_then(|conn| {
+        let setup = cache::last_setup(&conn)?;
+        cache::local_passes(&conn, &col, &setup).ok()
+    });
+    let (mut verified, mut needs_play, mut changed) = (0, 0, 0);
     for (id, depth) in col.tree_order() {
         let r = &col.segments[id];
-        let st = col.tree_status(id);
-        *counts.entry(st.label()).or_insert(0) += 1;
-        let mark = match st {
-            Status::Clean => " ",
-            Status::Dirty if r.get("end-hash").is_none() => "?",
-            Status::Dirty => "~",
+        let st = col.standing(id, local.as_ref().map(|l| l.get(id).copied().unwrap_or(LocalPass::Missing)));
+        let (mark, why) = match st {
+            Standing::Verified => {
+                verified += 1;
+                (" ", String::new())
+            }
+            Standing::NeedsPlay(why) => {
+                needs_play += 1;
+                ("~", format!("  ({})", why.sentence()))
+            }
+            Standing::Changed => {
+                changed += 1;
+                ("!", "  (its last full pass on this machine ended differently from its recorded end hash)".to_string())
+            }
         };
-        println!("{mark} {}{} {:>6}f  {}{}", "  ".repeat(depth), &id[..8], r.frames()?, r.title(), if r.is_poked() { "  [poked]" } else { "" });
+        println!("{mark} {}{} {:>6}f  {}{}{why}", "  ".repeat(depth), &id[..8], r.frames()?, r.title(), if r.is_poked() { "  [poked]" } else { "" });
     }
-    println!("{} segments: {:?}  (? unrecorded: no end hash yet; ~ stale: starts where its parent no longer ends)", col.segments.len(), counts);
+    println!("{} segments: {verified} verified, {needs_play} need play (~), {changed} changed (!)", col.segments.len());
+    if local.is_none() {
+        println!("no local database yet, so verified means only that the recorded hashes hold: `dj verify` plays them on this machine");
+    } else if needs_play > 0 {
+        println!("`dj verify` plays what needs play and records the hashes it reaches");
+    }
     Ok(())
 }
 
@@ -147,7 +168,7 @@ pub(crate) fn repin(dir: &Path, local: &Local) -> Result<i32> {
     let bad = check_tree(dir, local, &parity_cmd::Pick::default(), true, None, vec![])?.differ;
     if bad > 0 {
         return found(format!(
-            "not repinned: {bad} segment(s) don't reproduce their hashes with this core. If the new hashes are the right ones, record them with `dj clean --force --accept`, then run `dj repin` again"
+            "not repinned: {bad} segment(s) don't reproduce their hashes with this core. If the new hashes are the right ones, record them with `dj verify --force --accept`, then run `dj repin` again"
         ));
     }
     let mut col = Project::open(dir)?;
@@ -166,16 +187,36 @@ pub(crate) fn repin(dir: &Path, local: &Local) -> Result<i32> {
 pub(crate) fn upgrade(dir: &Path) -> Result<()> {
     let mut col = Project::open(dir)?;
     let ids: Vec<String> = col.tree_order().into_iter().map(|(id, _)| id.to_string()).filter(|id| !col.is_draft(id)).collect();
-    let mut rewritten = 0;
+    let before: std::collections::BTreeMap<&String, Option<String>> = ids.iter().map(|id| (id, col.paths.get(id).and_then(|p| std::fs::read_to_string(p).ok()))).collect();
+    // From format 1: the hashes in the segment files' headers move to segments.lock.
+    let moved = col.upgrade_layout()?;
     for id in &ids {
         let Some(path) = col.paths.get(id) else { continue };
         let disk = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        if col.segments[id].to_text() != disk {
+        if dj_core::lock::file_text(&col.segments[id]) != disk {
             col.save_segment(id)?;
-            rewritten += 1;
         }
     }
+    let rewritten = ids.iter().filter(|id| col.paths.get(*id).and_then(|p| std::fs::read_to_string(p).ok()) != before[id]).count();
+    if moved {
+        println!("recorded hashes moved from the segment files to {}: commit it with them", dj_core::lock::FILE);
+    }
+    dj_core::lock::add_git_attribute(&col.root)?;
     col.note_writer()?;
+    // A project from before coverage.toml whose coverage is on already (it has symbol maps
+    // or annotations.toml) gets the file that now says so. Nothing else turns coverage on
+    // here: a database that holds coverage says what was gathered once, not what the
+    // project wants.
+    let had_annotations = col.root.join(dj_core::annotations::OLD_FILE).exists();
+    if !col.root.join(dj_core::annotations::FILE).exists() {
+        if col.coverage_on() {
+            if col.write_coverage_file()? {
+                println!("wrote {}{}: the project tracks coverage, as before (docs/coverage.md)", dj_core::annotations::FILE, if had_annotations { " from annotations.toml, which it replaces" } else { "" });
+            }
+        } else if cache::Cache::open_existing(&col).is_ok_and(|conn| conn.query_row("SELECT 1 FROM coverage LIMIT 1", [], |_| Ok(())).is_ok()) {
+            println!("coverage is off: the local database holds some, but the project has no {}. `dj coverage on` turns it on (docs/coverage.md)", dj_core::annotations::FILE);
+        }
+    }
     println!(
         "{rewritten} of {} segment files rewritten (segment format {}); config.toml: format {}, dj {}",
         ids.len(),
@@ -183,6 +224,36 @@ pub(crate) fn upgrade(dir: &Path) -> Result<()> {
         dj_core::project::PROJECT_FORMAT,
         col.config.dj.as_deref().unwrap_or("?")
     );
+    Ok(())
+}
+
+/// `dj coverage [on|off]`.
+pub(crate) fn coverage_cmd(dir: &Path, cmd: Option<CoverageCmd>) -> Result<()> {
+    use dj_core::annotations::FILE;
+    let mut col = Project::open(dir)?;
+    match cmd {
+        None => match &col.coverage {
+            Some(c) if c.legacy => println!("on: the project has symbol maps or annotations.toml from before {FILE} (`dj upgrade` writes it)"),
+            Some(c) if c.regions.is_empty() => println!("on ({FILE}): every region the core's connector reports"),
+            Some(c) => println!("on ({FILE}): regions {}", c.regions.join(", ")),
+            None => println!("off: no {FILE}. Nothing is gathered, stored or shown; `dj coverage on` turns it on"),
+        },
+        Some(CoverageCmd::On) => {
+            if col.write_coverage_file()? {
+                println!("wrote {}. Coverage is gathered from now on: `dj verify` plays the segments stored without it", col.root.join(FILE).display());
+            } else {
+                println!("coverage is already on ({FILE})");
+            }
+        }
+        Some(CoverageCmd::Off) => {
+            if !col.coverage_on() {
+                println!("coverage is already off");
+            } else {
+                col.remove_coverage_file()?;
+                println!("removed {FILE}. No coverage is gathered or shown; what the local database holds stays there");
+            }
+        }
+    }
     Ok(())
 }
 

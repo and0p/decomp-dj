@@ -127,7 +127,7 @@ pub fn defs() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "parity_check",
-            description: "A background job: checks segments against a comparison core (dj parity check), each from its own start, at every verdict the core gives, stopping a segment at its first failure. Segments already checked with this build are skipped unless again=true; segments that aren't clean are left out. Results go to the local database (parity_summary, parity_failures, and dj-gui). Returns a job id; poll job_status.",
+            description: "A background job: checks segments against a comparison core (dj parity check), each from its own start, at every verdict the core gives, stopping a segment at its first failure. Segments already checked with this build are skipped unless again=true; segments that need playing (their recorded hashes don't hold) are left out. Results go to the local database (parity_summary, parity_failures, and dj-gui). Returns a job id; poll job_status.",
             schema: json!({"type": "object", "properties": {
                 "segment": {"type": "string", "description": "Only this segment (default: all of them)"},
                 "segments": {"type": "array", "items": {"type": "string"}, "description": "Only these segments"},

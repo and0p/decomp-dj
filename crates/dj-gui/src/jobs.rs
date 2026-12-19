@@ -2,9 +2,9 @@
 
 use crate::strings as t;
 use crate::widgets::col_title;
-use crate::{App, Clean, egui_ctx, Hydrating, Job, JOB_SLICE, PREROLL_KEEP, start_pass};
+use crate::{App, Clean, egui_ctx, Hydrating, Job, JOB_SLICE, PREROLL_KEEP, start_pass, Stores};
 use anyhow::Result;
-use dj_core::project::Status;
+use dj_core::project::{LocalPass, Standing, Status, Why};
 use dj_core::hydrate::Hydrator;
 use dj_core::parity::Checked;
 use eframe::egui;
@@ -62,7 +62,7 @@ impl App {
                             s.restore_inputs(col, q, 0)?;
                             // Frames since power-on at this ancestor's start.
                             let at = start_frame - (total - done);
-                            rec = Some(start_pass(s, col, q, at, true)?);
+                            rec = Some(start_pass(s, col, q, at, Stores::ALL)?);
                         }
                         match &mut rec {
                             Some(r) => { s.advance(col, r, false)?; }
@@ -150,7 +150,7 @@ impl App {
                             // from its parent. It has to be the state the playback started
                             // from: an edit above can have changed where the parent ends.
                             let id = pb.id.clone();
-                            let rec = start_pass(s, col, &id, pb.start_frame, true)?;
+                            let rec = start_pass(s, col, &id, pb.start_frame, Stores::ALL)?;
                             if pb.start_hash.as_ref() != Some(&rec.start_hash) {
                                 self.info(t::NO_PRE_ROLL_THE_SEGMENT);
                                 self.preroll_abandon(to, None);
@@ -302,31 +302,67 @@ impl App {
         }
     }
 
-    /// Which segments' current content is stored (the tree's "db" marks). Also records the
-    /// hashes the database already knows.
+    /// What the database holds for each segment's current content (the local half of its
+    /// status). Also records the hashes the database already knows.
     pub(crate) fn refresh_stored(&mut self) {
         self.hashes_from_cache();
         self.coverage_stale();
-        self.stored_ids.clear();
+        self.refresh_local();
+    }
+
+    /// Reads `local` again: after anything that changes a segment's content or the database.
+    pub(crate) fn refresh_local(&mut self) {
+        self.local_stale = false;
+        self.local.clear();
         let (Some(col), Some(s)) = (&self.col, &self.session) else { return };
         let Some(c) = &s.cache else { return };
-        if let Ok(keys) = dj_core::cache::current_keys(c.conn(), col, &c.setup) {
-            for (id, (key, _)) in keys {
-                if let Some(k) = key {
-                    if c.content(&k).ok().flatten().is_some() {
-                        self.stored_ids.insert(id);
-                    }
-                }
-            }
+        match dj_core::cache::local_passes(c.conn(), col, &c.setup) {
+            Ok(local) => self.local = local,
+            Err(e) => dj_core::console::warn("dj", &format!("reading the local database for the segments' status: {e:#}")),
         }
     }
 
-    /// Clean all (`scope` None) or a subtree: plays the segments `how` asks for and records
+    /// The one status shown for `id` in the tree, the transport and the coverage panel
+    /// (docs/concepts.md, "Status"). An ending that changed and isn't saved yet comes first:
+    /// it is the one thing a person has to look at.
+    pub(crate) fn standing(&self, id: &str) -> Standing {
+        let Some(col) = self.col.as_ref().filter(|c| c.segments.contains_key(id)) else { return Standing::NeedsPlay(Why::Unrecorded) };
+        // A segment that needs playing says so even with a changed ending not saved yet:
+        // that ending rests on a start that has moved since.
+        if col.tree_status(id) == Status::Clean && self.ending_changed(id) {
+            return Standing::Changed;
+        }
+        col.standing(id, self.has_db().then(|| self.local.get(id).copied().unwrap_or(LocalPass::Missing)))
+    }
+
+    /// Whether there is a local database to ask. Without one (switched off, or no core
+    /// loaded) the recorded hashes are all a status has to go on.
+    pub(crate) fn has_db(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| s.cache.is_some())
+    }
+
+    /// The hover text for a status: what it means here, and what to do about it.
+    pub(crate) fn standing_tip(&self, id: &str, st: Standing) -> &'static str {
+        match st {
+            Standing::Verified if self.has_db() => t::VERIFIED_TIP,
+            Standing::Verified => t::VERIFIED_NO_DB_TIP,
+            Standing::Changed if self.ending_changed(id) => t::CHANGED_UNSAVED_TIP,
+            Standing::Changed => t::CHANGED_HERE_TIP,
+            Standing::NeedsPlay(Why::Above) => t::NEEDS_PLAY_ABOVE_TIP,
+            Standing::NeedsPlay(Why::Unrecorded) => t::NEEDS_PLAY_UNRECORDED_TIP,
+            Standing::NeedsPlay(Why::ParentMoved) => t::NEEDS_PLAY_STALE_TIP,
+            Standing::NeedsPlay(Why::NotPlayedHere) if !self.play.stores.coverage => t::NEEDS_PLAY_HERE_TRACKING_OFF_TIP,
+            Standing::NeedsPlay(Why::NotPlayedHere) => t::NEEDS_PLAY_HERE_TIP,
+            Standing::NeedsPlay(Why::NoCoverage) => t::NEEDS_PLAY_COVERAGE_TIP,
+        }
+    }
+
+    /// Verify all (`scope` None) or a subtree: plays the segments `how` asks for and records
     /// their hashes in memory (unsaved changes).
     pub(crate) fn start_verify(&mut self, scope: Option<String>, how: Clean) {
         let Some(col) = &self.col else { return };
         if self.session.as_ref().is_none_or(|s| s.cache.is_none()) {
-            self.error(t::CLEANING_NEEDS_THE_LOCAL_DATABASE);
+            self.error(t::VERIFYING_NEEDS_THE_LOCAL_DATABASE);
             return;
         }
         let what = match &scope {
@@ -342,10 +378,11 @@ impl App {
             }
             h
         });
-        let stored = &self.stored_ids;
-        let nothing = |h: &Hydrator| h.targets.iter().all(|id| col.tree_status(id) == Status::Clean && (how != Clean::Fill || stored.contains(id)));
+        // Fill also plays what this machine hasn't played in full, and a segment whose
+        // stored pass ended differently from its file (the hydrator plays that one again).
+        let nothing = |h: &Hydrator| h.targets.iter().all(|id| col.tree_status(id) == Status::Clean && (how != Clean::Fill || self.local.get(id) == Some(&LocalPass::Stored)));
         match found {
-            Ok(h) if how != Clean::Everything && nothing(&h) => self.info(format!("Nothing to clean: {what} are clean and stored already.")),
+            Ok(h) if how != Clean::Everything && nothing(&h) => self.info(format!("Nothing to verify: {what} are verified already.")),
             Ok(h) => {
                 let before = h.targets.iter().filter_map(|id| col.segments.get(id).map(|r| (id.clone(), r.clone()))).collect();
                 self.playing = false;
@@ -392,7 +429,7 @@ impl App {
                     self.undo_clean(hy);
                 }
                 let changed = hy.map_or(0, |h| h.h.events.iter().filter(|e| e.verdict == "changed").count());
-                self.error(format!("Cleaning stopped: {e:#}"));
+                self.error(format!("Verifying stopped: {e:#}"));
                 self.reselect();
                 if std::mem::take(&mut self.save_after_clean) {
                     self.after_clean(changed, Some(format!("{e:#}")));
@@ -412,7 +449,7 @@ impl App {
         let n = |v: &str| ev.iter().filter(|e| e.verdict == v).count();
         let (recorded, cleaned, changed, blocked) = (n("recorded"), n("cleaned"), n("changed"), n("blocked"));
         let played = ev.iter().filter(|e| e.action == "played").count();
-        let mut msg = format!("{} {}: {played} played, {recorded} recorded, {cleaned} cleaned", if stopped { "Stopped cleaning" } else { "Cleaned" }, hy.what);
+        let mut msg = format!("{} {}: {played} played, {recorded} recorded, {cleaned} checked again", if stopped { "Stopped verifying" } else { "Verified" }, hy.what);
         if changed > 0 {
             msg += &format!(", {changed} with a changed ending (marked !)");
         }

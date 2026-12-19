@@ -501,7 +501,7 @@ pub fn from_chain(col: &Project, end: ExportEnd, rom: Option<&[u8]>, strict: boo
         warnings.push(msg);
     }
     if dirty > 0 {
-        warnings.push(format!("{dirty} of the {} segments are dirty, so nothing has checked that the chain still plays as recorded", chain.len()));
+        warnings.push(format!("{dirty} of the {} segments need playing, so nothing has checked that the chain still plays as recorded", chain.len()));
     }
     let last = &col.segments[*chain.last().unwrap()];
     let mut meta = Meta { emulator: format!("decomp-dj {}", env!("CARGO_PKG_VERSION")), game: Some(col.config.name.clone()), ..Default::default() };

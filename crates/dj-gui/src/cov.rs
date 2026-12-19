@@ -15,17 +15,15 @@ use std::path::PathBuf;
 
 use crate::App;
 
-/// Same colors as docs/concepts.md: green covered, blue unreachable (annotations.toml's
+/// Same colors as docs/concepts.md: green covered, blue unreachable (coverage.toml's
 /// unreachable code and data alike).
 pub const COVERED: Color32 = Color32::from_rgb(92, 184, 92);
 pub const UNREACHABLE: Color32 = Color32::from_rgb(90, 140, 230);
-/// New code not counted yet: run by unsaved segments (drafts too) or by the segment being
-/// played, and by no segment that counts. A segment counts once it is saved, clean, and a
-/// full pass of its current content is in the database (`App::live_pending` says which is
-/// missing).
+/// Pending code, not counted yet: run by unsaved segments (drafts too), by the segment being
+/// played, or by segments that need playing the last time each played, and by no segment
+/// that counts. A segment counts once it is verified and saved (`App::live_pending` says
+/// which is missing).
 pub const LIVE: Color32 = Color32::from_rgb(214, 226, 110);
-/// Run only by dirty segments, the last time each played: it counts once they are clean.
-pub const DIRTY_ONLY: Color32 = Color32::from_rgb(58, 92, 62);
 const EMPTY: Color32 = Color32::from_gray(58);
 
 /// How long a square stays highlighted after live play reaches new code in it.
@@ -64,7 +62,7 @@ pub struct Cell {
     pub units: usize,
     pub covered: usize,
     pub unreachable: usize,
-    /// Bytes annotations.toml marks as data (none of them count).
+    /// Bytes coverage.toml marks as data (none of them count).
     pub data: usize,
     pub blocks: usize,
     pub blocks_covered: usize,
@@ -152,8 +150,8 @@ pub(crate) fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
 }
 
 /// A cell's fill: grey when nothing ran, green as more of it is covered (full green only
-/// at 100%), yellow-green where unsaved segments or live play add new code, dark faded green
-/// where only dirty segments ran it, blue when it is all unreachable or data.
+/// at 100%), yellow-green where code is pending (unsaved segments or live play add it, or
+/// only segments that need playing ran it), blue when it is all unreachable or data.
 fn cell_color(c: &Cell, live_new: usize) -> Color32 {
     let base = counted_color(c);
     if c.units == 0 {
@@ -163,7 +161,7 @@ fn cell_color(c: &Cell, live_new: usize) -> Color32 {
         mix(base, LIVE, 0.45 + 0.55 * after)
     } else if c.dirty > 0 {
         let after = (c.covered + c.dirty) as f32 / c.units as f32;
-        mix(base, DIRTY_ONLY, 0.5 + 0.5 * after)
+        mix(base, LIVE, 0.45 + 0.55 * after)
     } else {
         base
     }
@@ -182,7 +180,7 @@ fn counted_color(c: &Cell) -> Color32 {
     }
 }
 
-/// The annotations.toml entries over a cell, with why each is there.
+/// The coverage.toml entries over a cell, with why each is there.
 fn annotation_notes(ui: &mut egui::Ui, ann: &dj_core::annotations::Annotations, region: &str, c: &Cell) {
     use dj_core::annotations::Kind;
     for e in ann.entries.iter().filter(|e| e.region == region && e.start < c.offset + c.size.max(1) && e.end >= c.offset) {
@@ -222,7 +220,7 @@ fn bar(ui: &mut egui::Ui, width: f32, covered: usize, live: usize, dirty: usize,
         if dirty > 0 {
             let x = (c.right() + w(live)).min(rect.right());
             let d = egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(w(dirty).min(rect.right() - x), rect.height()));
-            p.rect_filled(d, 2.0, DIRTY_ONLY);
+            p.rect_filled(d, 2.0, LIVE);
         }
     }
     resp
@@ -258,8 +256,8 @@ impl CovState {
                 self.cell_at.clear();
                 self.unique.clear();
                 let msg = format!("{e:#}");
-                self.error = Some(if msg.contains("run `dj clean`") {
-                    t::NO_COVERAGE_RECORDED_YET_CLEAN.into()
+                self.error = Some(if msg.contains("run `dj verify`") {
+                    t::NO_COVERAGE_RECORDED_YET_VERIFY.into()
                 } else {
                     msg
                 });
@@ -528,11 +526,8 @@ impl CovState {
         if any(&|i| c[i].covered > 0) {
             out.push((COVERED, t::COVERED));
         }
-        if any(&|i| live(i) > 0) {
-            out.push((LIVE, t::NEW_NOT_COUNTED_YET));
-        }
-        if any(&|i| c[i].dirty > 0 && live(i) == 0) {
-            out.push((DIRTY_ONLY, t::DIRTY_ONLY));
+        if any(&|i| live(i) > 0 || c[i].dirty > 0) {
+            out.push((LIVE, t::PENDING_NOT_COUNTED_YET));
         }
         if any(&|i| c[i].units > c[i].covered + live(i)) {
             out.push((EMPTY, t::NEVER_RUN));
@@ -562,31 +557,36 @@ impl CovState {
 
 impl App {
     /// Why what the selected segment `id` runs doesn't count yet, for the "+N new" line:
-    /// unsaved, dirty, or saved and clean but with no full pass of its current content in
-    /// the database (edited outside dj-gui, or played with another core or setup).
+    /// unsaved, not verified (the tree's dot says why), or both.
     fn live_pending(&self, id: &str) -> &'static str {
         let Some(col) = &self.col else { return t::NOT_COUNTED_YET };
         let unsaved = self.edited.contains(id) || col.is_draft(id);
-        let dirty = col.segments.contains_key(id) && col.tree_status(id) == dj_core::project::Status::Dirty;
-        let counted = self.cov.report.as_ref().is_some_and(|r| r.detail.per_segment_prg.contains_key(id));
-        match (unsaved, dirty) {
-            (true, false) => t::COUNTED_ONCE_SAVED,
-            (true, true) => t::COUNTED_ONCE_SAVED_AND_CLEAN,
-            (false, true) => t::COUNTED_ONCE_THE_SEGMENT_IS,
-            (false, false) if !counted => t::NOT_COUNTED_NO_FULL_PASS,
-            (false, false) => t::NOT_COUNTED_YET,
+        let verified = self.standing(id) == dj_core::project::Standing::Verified;
+        match (unsaved, verified) {
+            (true, true) => t::COUNTED_ONCE_SAVED,
+            (true, false) => t::COUNTED_ONCE_VERIFIED_AND_SAVED,
+            (false, false) => t::COUNTED_ONCE_VERIFIED,
+            (false, true) => t::NOT_COUNTED_YET,
         }
     }
 
     /// The report is out of date: rebuild it the next time it is needed.
     pub(crate) fn coverage_stale(&mut self) {
         self.cov.stale = true;
+        // Whatever changed the report may have changed a segment's content, and so what the
+        // database holds for it (the tree's status).
+        self.local_stale = true;
     }
 
     /// Keeps the report current and reads the connector for live coverage. Runs every frame.
     pub(crate) fn coverage_update(&mut self, now: f64) {
         if self.hydrating.is_some() || self.job.as_ref().is_some_and(|j| matches!(j, crate::Job::Enter { .. } | crate::Job::Preroll { .. })) {
             return;
+        }
+        // The segments' status follows the same rule as the report below: not while playing
+        // or recording, since reading it is a pause.
+        if self.local_stale && !(self.playing || self.rec.hold.is_some()) {
+            self.refresh_local();
         }
         let (Some(col), Some(s)) = (&self.col, &mut self.session) else {
             self.cov.report = None;
@@ -598,7 +598,14 @@ impl App {
         // picture would show (a new undo step marks it stale, often mid-recording). It
         // catches up once playback stops.
         let busy = self.playing || self.rec.hold.is_some();
-        if self.cov.stale && !busy {
+        // A project with no coverage (no coverage.toml) has no report, and nothing lights up.
+        let on = col.coverage_on();
+        if !on {
+            self.cov.stale = false;
+            self.cov.report = None;
+            self.cov.cells.clear();
+            self.cov.unique.clear();
+        } else if self.cov.stale && !busy {
             let mut unsaved: std::collections::HashSet<String> = self.edited.iter().cloned().collect();
             unsaved.extend(col.drafts.iter().cloned());
             self.cov.rebuild(col, s, &unsaved);
@@ -612,8 +619,9 @@ impl App {
         // cleared every screen refresh, so they say what ran since the last one (the glow),
         // and are OR'd into `live.prg` for everything since the segment started. Clearing is
         // safe for the pass being recorded: it gathers the flags after every frame.
-        // Not in light playback: reading them is a pass over the whole region every refresh.
-        if !self.play.light {
+        // Not with Track coverage while playing off: reading them is a pass over the whole
+        // region every refresh.
+        if on && self.play.stores.coverage {
             if let Some(flags) = dj_core::parity::take_code_flags(&mut s.core) {
                 self.cov.absorb(&flags, now);
             }
@@ -702,7 +710,7 @@ impl App {
         }
         if self.cov.report.is_none() {
             let text = if self.hydrating.is_some() {
-                t::COVERAGE_UPDATES_WHEN_THE_CLEAN.to_string()
+                t::COVERAGE_UPDATES_WHEN_THE_VERIFY.to_string()
             } else {
                 self.cov.error.clone().unwrap_or_else(|| t::NO_COVERAGE_YET.into())
             };
@@ -729,7 +737,7 @@ impl App {
                     let n = cov.live.segment;
                     let text = if n > 0 { RichText::new(format!("+{n} new in this segment, {}", self.live_pending(id))).small().strong().color(LIVE) } else { RichText::new(t::NO_NEW_CODE_IN_THIS).small().weak() };
                     ui.label(text).on_hover_text(format!(
-                        "Code that \"{title}\" runs (while playing now, or in its last full pass since it changed) and that no segment that counts runs. A segment counts once it is saved, clean, and a full pass of its current content is recorded in the local database (playing it from its start to its end records one)."
+                        "Code that \"{title}\" runs (while playing now, or in its last full pass since it changed) and that no segment that counts runs. A segment counts once it is verified and saved: its recorded hashes hold, and this machine has played it from its start to its end."
                     ));
                 });
             }
@@ -790,14 +798,14 @@ impl App {
                             ui.label(format!("{} of {} bytes ran as an opcode", c.covered, c.units));
                         }
                         if live_new > 0 {
-                            ui.label(RichText::new(format!("+{live_new} new, not counted yet")).color(LIVE));
+                            ui.label(RichText::new(format!("+{live_new} pending: new, not counted yet")).color(LIVE));
                         }
                         if has_parity && view != MapView::Coverage {
                             let pc = cov.parity_cells.get(i).copied().unwrap_or_default();
                             ui.label(RichText::new(crate::parity::describe(&pc)).color(crate::parity::color(&pc)));
                         }
                         if c.dirty > 0 {
-                            ui.label(RichText::new(format!("+{} run only by dirty segments", c.dirty)).color(DIRTY_ONLY.gamma_multiply(1.6)));
+                            ui.label(RichText::new(format!("+{} pending: run only by segments that need playing", c.dirty)).color(LIVE));
                         }
                         if c.unreachable > 0 {
                             ui.label(RichText::new(format!("{} unreachable", c.unreachable)).color(UNREACHABLE));
@@ -863,7 +871,7 @@ impl App {
         if ui
             .add_enabled(self.col.is_some() && !busy, egui::Button::new(t::ADD_SYMBOL_MAP))
             .on_hover_text(t::ADD_SYMBOL_MAP_TIP)
-            .on_disabled_hover_text(t::BUSY_WAIT_FOR_THE_CLEAN_TIP)
+            .on_disabled_hover_text(t::BUSY_WAIT_FOR_THE_VERIFY_TIP)
             .clicked()
         {
             if let Some(f) = rfd::FileDialog::new().set_title(t::CHOOSE_A_SYMBOL_MAP).pick_file() {
@@ -895,7 +903,7 @@ impl App {
         }
         if self.cov.report.is_none() {
             if self.hydrating.is_some() {
-                ui.label(RichText::new(t::COVERAGE_UPDATES_WHEN_THE_CLEAN).weak());
+                ui.label(RichText::new(t::COVERAGE_UPDATES_WHEN_THE_VERIFY).weak());
             }
             return;
         }
@@ -931,20 +939,20 @@ impl App {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     if cov.live.new > 0 {
                         ui.label(RichText::new(format!("+{} unsaved", cov.live.new)).small().color(LIVE))
-                            .on_hover_text(t::NEW_CODE_RUN_BY_UNSAVED_TIP);
+                            .on_hover_text(t::PENDING_UNSAVED_TIP);
                     }
                     if t.if_cleaned > 0 {
-                        ui.label(RichText::new(format!("+{} if cleaned", t.if_cleaned)).small().color(DIRTY_ONLY.gamma_multiply(1.6)))
-                            .on_hover_text(t::CODE_ONLY_DIRTY_SEGMENTS_RAN_TIP);
+                        ui.label(RichText::new(format!("+{} once verified", t.if_cleaned)).small().color(LIVE))
+                            .on_hover_text(t::PENDING_NEEDS_PLAY_TIP);
                     }
                 });
             }
             let mut notes = vec![];
             if t.dirty_segments > 0 {
-                notes.push(format!("{} dirty", t.dirty_segments));
+                notes.push(format!("{} need play", t.dirty_segments));
             }
             if t.unplayed_segments > 0 {
-                notes.push(format!("{} not stored", t.unplayed_segments));
+                notes.push(format!("{} not played here", t.unplayed_segments));
             }
             if t.unsaved_segments > 0 {
                 notes.push(format!("{} unsaved", t.unsaved_segments));
@@ -965,7 +973,7 @@ impl App {
                     if t.annotated_functions > 0 {
                         let names: Vec<&str> = r.detail.annotated_functions.iter().map(|f| f.name.as_str()).collect();
                         ui.label(RichText::new(format!("{} functions left out", t.annotated_functions)).small().weak())
-                            .on_hover_text(format!("Wholly unreachable or data in annotations.toml, so not counted or shown: {}", names.join(", ")));
+                            .on_hover_text(format!("Wholly unreachable or data in coverage.toml, so not counted or shown: {}", names.join(", ")));
                     }
                     for w in &r.annotation_warnings {
                         ui.label(RichText::new(format!("⚠ {} ran as code", w.entry)).small().color(Color32::from_rgb(230, 160, 60))).on_hover_text(match &self.col {
@@ -1020,7 +1028,7 @@ impl App {
                         let col = self.col.as_ref();
                         let link = |ui: &mut egui::Ui, h: &FirstHit, lead: &str| -> bool {
                             let title = crate::widgets::col_title(col, &h.id);
-                            let dirty = if h.status == dj_core::project::Status::Dirty { t::DIRTY } else { "" };
+                            let dirty = if h.status == dj_core::project::Status::Dirty { t::NEEDS_PLAY_NOTE } else { "" };
                             ui.link(RichText::new(format!("{lead}{title}, from frame {}{dirty}", h.frame)).small())
                                 .on_hover_text(format!("Go to the first frame of this segment where it runs (depth {} in the tree)", h.depth))
                                 .clicked()

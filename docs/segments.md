@@ -1,7 +1,7 @@
 # Segments and project files
 
 This is the shared part of a project: the files people commit and trade. It is
-normative for format version 1. Items marked **(reserved)** may appear in files, but
+normative for project format 2 (segment format 1, lock format 1). Items marked **(reserved)** may appear in files, but
 the tools don't act on them yet.
 
 ## Project layout
@@ -12,10 +12,11 @@ my-project/
   segments/
     7f3c…e1.segment      one file per segment, named by its id
     0a9b…44.segment
+  segments.lock          the hashes that playing each segment reached (below)
   blobs/
     world-3-save-9a1c7e04.srm   SRAM and snapshot blobs: a name, then 8 digits of the content hash
   symbols/               optional: symbol maps for rolling coverage up into functions
-  annotations.toml       optional: unreachable code, data, and function fixes (config.md)
+  coverage.toml          optional: the project tracks coverage; unreachable code, data, and function fixes (coverage.md)
   .local/                local only, never committed
     local.toml           local settings
     cache.db             the local DB
@@ -47,10 +48,7 @@ id: 3b8f0f2c-1d44-4c1e-9e55-0d7a3c1b2e90
 parent: none
 title: Boot to title screen
 frames: 240
-start-frame: 0
 sram: 9a1c…
-start-hash: 2f4d…
-end-hash: 71ee…
 ---
 # frame  command
 60  P1 JOYPAD START 1
@@ -67,15 +65,20 @@ end-hash: 71ee…
 | `parent` | yes | Id of the segment that must play immediately before this one, or `none` for a root segment. |
 | `title` | no | One line for humans and agents. |
 | `frames` | yes | Length in frames. The segment ends after this many frames even if the last input is earlier, so no trailing "wait" lines are needed. |
-| `start-frame` | no | Frames since power-on when this segment starts (the sum of its ancestors' `frames`, or the frame recorded with a `snapshot` blob). Written by tools; used to catch mistakes. |
+| `start-frame` | with `snapshot` | For a root that starts from a snapshot: frames since power-on when the snapshot was taken, recorded with the blob. (Any other segment's start frame is the sum of its ancestors' `frames`; tools keep it in the lock file.) |
 | `snapshot` | root only | Content hash of the snapshot [blob](#blobs) to load before frame 0. (Formerly `save`; tools still read that name.) |
 | `sram` | root only | Content hash of the [blob](#blobs) of battery-backed save RAM to load before frame 0. Use it with or without `snapshot`; when both are given, `sram` is applied after the state loads (for cores whose states leave SRAM out). |
-| `start-hash` | no | State hash at frame 0, before any input ([state hashes](playback.md#state-hashes)). |
-| `end-hash` | no | State hash after the last frame. |
-| `checkpoint` | no | Repeatable: `checkpoint: <frame> <hash>`. The state hash at the start of frame `<frame>`, before that frame's lines apply (so `checkpoint: 0` would equal `start-hash`). Narrows down where a run diverged. Editors check checkpoints while playing and keep the ones before an edit. |
 | `tags` | no | Space-separated free tags (`boss`, `rng-forced`, …). The GUI sets them in Properties and filters the tree by them. |
 
 A root segment with neither `snapshot` nor `sram` is a cold boot with no save data.
+
+A segment file holds only what its author wrote. What playing it reached (its hashes) is
+kept in [the lock file](#the-lock-file), so a segment's diff is a diff of what someone did,
+and a segment can be edited with any tool: nothing in its file has to be kept in step.
+A draft (`.local/drafts/`, [mcp.md](mcp.md#drafts)) is the exception: it is one local file,
+and carries its hashes as the header fields `start-frame`, `start-hash`, `end-hash` and
+`checkpoint: <frame> <hash>`. In a file under `segments/` those fields are ignored, with a
+warning, and go when the segment is next saved.
 
 Unknown header keys are kept by tools and ignored by players, so the format
 can grow without breaking older files.
@@ -248,11 +251,67 @@ share one blob (for example a blank save).
 A blob is the exact byte layout the pinned core uses: `retro_serialize`
 output for `snapshot`, and the `RETRO_MEMORY_SAVE_RAM` contents for `sram`.
 
+## The lock file
+
+`segments.lock`, beside `config.toml`, holds what playing each segment reached. Tools write
+it (`dj verify`, saving in dj-gui, an agent's `save_draft`); commit it with the segments,
+and don't edit it.
+
+```
+dj-lock 1
+# comments and blank lines are passed over
+<segment id> <digest> <start frame> <start hash> <end hash> [<frame>:<hash> ...]
+3621c29f-f602-45d6-8472-9eea9ec8d8f5 5d0c1e2f3a4b5c6d 820 9e3bcaee… 6c9f6da9…
+```
+
+| Part | Meaning |
+| --- | --- |
+| `dj-lock 1` | First line: the lock format and its version. A dj refuses a newer one, naming it. |
+| segment id | The segment the line is for. |
+| digest | What the segment played when the line was written (below). The line **applies** only while the segment's digest is still this. |
+| start frame | Frames since power-on when the segment starts: the sum of its ancestors' `frames`. `-` for a root that starts from a snapshot, whose file names it. |
+| start hash | **`start-hash`**: the state hash at frame 0, before any input ([state hashes](playback.md#state-hashes)). |
+| end hash | **`end-hash`**: the state hash after the last frame. `-` when the segment was edited and hasn't been played to its end since. |
+| `<frame>:<hash>` | **`checkpoint`**, any number of them: the state hash at the start of frame `<frame>`, before that frame's lines apply. Narrows down where a run diverged. Editors check checkpoints while playing and keep the ones before an edit. |
+
+The rest of these docs call the three by the names in bold, which are also what a draft's
+header and the tools' output call them.
+
+**The digest** is the first 16 hex digits of a BLAKE3 hash over, in this order, each as a
+line ending in a newline: `dj-lock 1`; `frames <n>`; `device <port> <device>` for each
+port's device in effect at the segment's start (ports from 0, libretro's device numbers:
+the project's `[[ports]]`, then the `[DEVICE]` lines of the segments above it); `snapshot
+<hash>` and `sram <hash>` if the header has them; then every body line that can change what
+the game does, as `<frame> <command>` with single spaces. `[EVENT]` and `[SCREENSHOT]`
+lines, comments, the title and tags are no part of it.
+
+So a line says what it was recorded for. Change a segment's inputs with any tool, or merge
+two people's edits, and the line stops applying: the segment has no recorded hashes until
+it is played again ([playback.md](playback.md#status)). Nobody has to remove a hash, and a
+hash can't be left on lines it wasn't recorded for. Adding or moving a marker keeps the
+line.
+
+**Merging.** The file is a set of lines, written sorted by segment id. Merging two of them
+is taking both sides' lines: the first time a tool writes the lock in a git repository (and
+`dj upgrade`), it adds `segments.lock merge=union` to the project's `.gitattributes`,
+unless one further up already names the file, and git then does that. A segment may then have several lines; tools use the one for its digest that starts
+where its parent ends, and the next save leaves that one. Lines that aren't lines (what a
+conflict left behind) are passed over, so a lock in any state is safe to read, and the
+worst a bad merge can do is leave segments to play again.
+
 ## Older projects
 
 A dj reads every older project format and writes files in its own as it saves them;
 `dj upgrade` rewrites every segment file at once (one commit, nothing about what
-they play changing). Layouts from before format 1 are upgraded in place the first time a
+they play changing).
+
+**Format 1** kept each segment's hashes in its file's header (`start-frame`, `start-hash`,
+`end-hash`, `checkpoint`). A format 1 project is read as it is. The first time a tool saves
+anything to it, or with `dj upgrade`, the hashes move to `segments.lock`, the segment files
+are rewritten without them, and `config.toml` says `format = 2`; an older dj then refuses
+the project, naming the format. Nothing needs playing again.
+
+Layouts from before format 1 are upgraded in place the first time a
 tool opens them:
 
 - The local folder used to be called `.emucov/`. It moves to `.local/`, and `.emucov/` becomes `.local/` in the project's `.gitignore`. Its old `coverage.sqlite` and `states/` are no longer used and can be deleted.

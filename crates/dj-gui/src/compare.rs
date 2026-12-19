@@ -169,7 +169,7 @@ impl App {
                 }
             })
             .response
-            .on_disabled_hover_text(if names.is_empty() { t::THE_PROJECT_HAS_NO_COMPARE } else { t::BUSY_WAIT_FOR_THE_CLEAN_TIP });
+            .on_disabled_hover_text(if names.is_empty() { t::THE_PROJECT_HAS_NO_COMPARE } else { t::BUSY_WAIT_FOR_THE_VERIFY_TIP });
         });
         if let Some(p) = pick {
             self.select_compare(p);

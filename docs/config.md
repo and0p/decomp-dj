@@ -53,7 +53,7 @@ Settings the tools write (Set ROM…, Set core…, `--rom`, `--core`, the GUI's 
 A complete example, from `examples/thwaite/` (core options shortened):
 
 ```toml
-format = 1
+format = 2
 dj = "0.1.0"
 name = "Thwaite"
 
@@ -89,7 +89,7 @@ format = "ca65-dbg"
 
 | Key | Required | Meaning |
 | --- | --- | --- |
-| `format` | yes | Project format version: `1`. A dj refuses a project in a format newer than it reads, saying which; it reads every older one. A change that would make an older dj play a project differently raises it; settings it could safely ignore don't. |
+| `format` | yes | Project format version: `2`, which keeps recorded hashes in `segments.lock` ([segments.md](segments.md#the-lock-file)); `1` had them in each segment file, and becomes `2` the first time a tool saves to the project ([segments.md](segments.md#older-projects)). A dj refuses a project in a format newer than it reads, saying which; it reads every older one. A change that would make an older dj play a project differently raises it; settings it could safely ignore don't. |
 | `dj` | no | The newest dj that has written the project (`0.1.0`): written when a dj saves something and is newer than what's there, for bug reports. An older dj opening it warns that settings or features the newer one added may be ignored. So do settings it doesn't know at all (a typo, or a newer dj's). |
 | `name` | yes | The game or project name, shown in the GUI title and reports. |
 
@@ -187,7 +187,7 @@ What a state hash covers ([playback.md](playback.md#state-hashes)).
 
 | `exclude` | Optional. Parts of the regions above to leave out, as `REGION:0xSTART-0xEND` (offsets into the region, both ends included) or `REGION:0xOFFSET` for one byte. For memory that isn't game state, such as a framebuffer an emulator's GPU writes into RAM. |
 
-`dj init` picks `RAM`, plus `SRAM` when the game has it, or the console's memory through the bus where `RAM` isn't all of it ([Console defaults](#console-defaults)). Changing `regions` or `exclude` changes every hash, so all segments turn dirty until you accept new hashes.
+`dj init` picks `RAM`, plus `SRAM` when the game has it, or the console's memory through the bus where `RAM` isn't all of it ([Console defaults](#console-defaults)). Changing `regions` or `exclude` changes every hash, so all segments need play again, and their new hashes accepting.
 
 ```toml
 [hash]
@@ -209,7 +209,9 @@ What counts as one game logic tick ([playback.md](playback.md#logic-ticks-draft)
 
 | Key | Meaning |
 | --- | --- |
-| `exec` | A ROM location, such as `PRG:0x197`. Each time it runs is one tick. Needs a coverage connector. |
+| `exec` | A ROM location, such as `PRG:0x197`. Each time it runs is one tick. Needs a coverage connector. On the N64 it is an address in `RDRAM`, where the code runs from: `RDRAM:0x114514` is No Mercy's `match_tick` at 0x80114514. |
+
+Ticks are counted for reports and for `tick` in MCP conditions ([mcp.md](mcp.md#conditions)). They aren't part of the setup, so adding or changing `[tick]` doesn't make stored results stale. Code in an overlay shares its address with other code: a tick counted there means something only while that overlay is loaded.
 
 ### `[[symbols]]` (optional, repeatable)
 
@@ -218,7 +220,7 @@ Symbol maps that roll coverage up into functions and basic blocks ([coverage.md]
 | Key | Required | Meaning |
 | --- | --- | --- |
 | `file` | yes | The map's path. A relative path is from the project's folder, which is what `config.toml` should hold; a full path is read too, for a map in `local.toml` that is this machine's own. |
-| `format` | yes | One of the formats in coverage.md. `dj init --symbols FILE` guesses it from the file name. |
+| `format` | yes | One of the formats in coverage.md. `dj init --symbols FILE` guesses it from the file name. A project with a symbol map tracks coverage ([coverage.md](coverage.md#turning-it-on)). |
 | `rom_header` | no | Subtracted from the map's file offsets (`ca65-dbg`, `splat`, `ld-map`) or load addresses (`elf`) to give region offsets: the bytes before the region's data in the ROM file, or, for an ELF, the address of the ROM file's first byte (`0x08000000` on the GBA). Default: where the connector says the region lies in the ROM file; else 16 for an iNES ROM, otherwise 0. The bytes the decoder reads are always taken from where the connector says, when it has said. |
 | `region` | no | The connector region the offsets belong to. Default `PRG`. Only `PRG` is rolled up for now. |
 | `cpu_base` | no | CPU address of region offset 0, for formats that don't carry CPU addresses (`mesen-mlb`, `csv` without the column). For example `0x8000` for a 32 KB NROM game. Without it, blocks split only at branches, jumps and returns. |
@@ -370,8 +372,9 @@ diff_every = 300
 | `max_memory_mb` | `512` | How much memory the GUI's in-memory snapshots for the current segment may use (Emulation > Snapshot memory). |
 | `[cache]` | none | Any key from `config.toml`'s `[cache]`, overriding it on this machine only. |
 | `[keyboard]`, `[record]` | defaults | The GUI's recording keys and options ([gui.md](gui.md#recording)). |
-| `[keyboard.shortcuts]` | dj's | The GUI's shortcuts that differ from dj's, by action: `add_event = ["Shift+E"]`, `step_forward = ["Right", "Period"]`, `rename = []` for none. Modifiers are `Cmd` (Ctrl on Windows and Linux), `Alt` and `Shift`; keys by their names in the GUI. An action not listed keeps dj's shortcuts. The actions: `play_pause`, `step_forward`, `step_back`, `go_to_start`, `go_to_end`, `save`, `undo`, `redo`, `cut`, `copy`, `paste`, `select_all`, `add_event`, `add_write`, `rename`, `delete_presses`, `clear_selection`, `move_presses_up`, `move_presses_down`, `stop_recording` ([gui.md](gui.md#keyboard)). |
-| `[gui] light_playback` | `false` | Emulation > Light playback: playing in the GUI skips gathering coverage and storing snapshots in the database ([gui.md](gui.md#light-playback)). |
+| `[keyboard.shortcuts]` | dj's | The GUI's shortcuts that differ from dj's, by action: `add_event = ["Shift+E"]`, `step_forward = ["Right", "Period"]`, `rename = []` for none. Modifiers are `Cmd` (Ctrl on Windows and Linux), `Alt` and `Shift`; keys by their names in the GUI. An action not listed keeps dj's shortcuts. The actions: `play_pause`, `step_forward`, `step_back`, `slower`, `faster`, `go_to_start`, `go_to_end`, `save`, `undo`, `redo`, `cut`, `copy`, `paste`, `select_all`, `add_event`, `add_write`, `trim_to_playhead`, `rename`, `delete_presses`, `clear_selection`, `move_presses_up`, `move_presses_down`, `stop_recording` ([gui.md](gui.md#keyboard)). |
+| `[gui] track_coverage` | `true` | Emulation > Track coverage while playing: `false`, and playing in the GUI doesn't gather coverage or light up the map ([gui.md](gui.md#what-playing-stores)). Only in a project that tracks coverage. |
+| `[gui] store_snapshots` | `true` | Emulation > Store snapshots while playing: `false`, and playing in the GUI doesn't store snapshots or previews in the database. A `[gui] light_playback = true` from an older dj is read as both of these `false`. |
 | `[gui] hide_snapshot_warning` | `false` | "Don't show this again" on the GUI's warning before it makes a snapshot ([editing.md](editing.md#a-root-from-a-snapshot)). |
 | anything else | | Any setting from `config.toml`, overriding it on this machine ([layering](#layering)). |
 | `[mcp] allow` | `"draft"` | What `dj mcp` lets an agent do: `"query"`, `"draft"` or `"save"` ([mcp.md](mcp.md#what-an-agent-may-do)). `--allow` overrides it. |
@@ -385,12 +388,15 @@ Next to it in `.local/`, the tools keep `cache.db` (the [local database](databas
 
 These aren't settings, but they sit next to `config.toml` and change results:
 
-- `annotations.toml`: what you know about the ROM that the symbol maps don't say ([below](#annotationstoml)).
+- `coverage.toml`: that the project tracks code coverage ([coverage.md](coverage.md#turning-it-on)), and what you know about the ROM that the symbol maps don't say ([below](#coveragetoml)).
+- Files `coverage.toml` includes: more of the same entries.
 - `blobs/`: SRAM and snapshot files a root segment starts from, each file a name and 8 digits of its content hash ([segments.md](segments.md#blobs)).
 
-## annotations.toml
+## coverage.toml
 
-Optional, next to `config.toml`, and meant to be committed. It marks code no input can
+Optional, next to `config.toml`, and meant to be committed. That it is there turns coverage
+on for the project, and its `regions` and `include` keys are in
+[coverage.md](coverage.md#turning-it-on). The rest of it is annotations: it marks code no input can
 reach, bytes that aren't code, and functions the symbol maps get wrong or miss. Every entry
 can say `why`, which the GUI shows over the coverage map and `dj annotations` lists.
 
@@ -428,9 +434,11 @@ If code runs inside a `[[data]]` or `[[unreachable]]` range, the annotation is w
 segment does something the game can't): `dj summary` and the Functions tab warn,
 naming the entry and the segments. `dj annotations` lists every entry, what each
 `[[function]]` changed, and which ranges ran, and fails if any did. A mistake in the file is
-reported with the entry it is in, such as `annotations.toml, data entry 3: range ...`.
+reported with the entry it is in, such as `coverage.toml, data entry 3: range ...`
+(entries are counted through the files it includes, in order).
 
-This replaces `unreachable.txt`. A project that still has one and no `annotations.toml`
-stops with an error, rather than counting what it left out: move each line into an
-`[[unreachable]]` entry, with its comment as `why`. In the local database, `dj sql` sees
+These entries were in `annotations.toml` before; `dj upgrade` moves them
+([coverage.md](coverage.md#turning-it-on)). `unreachable.txt`, older still, is no longer read: a project
+that has one and neither of the others stops with an error, rather than counting what it
+left out. Move each line into an `[[unreachable]]` entry, with its comment as `why`. In the local database, `dj sql` sees
 the entries in the `annotation` table (`kind`, `region`, `start`, `end`, `name`, `why`).

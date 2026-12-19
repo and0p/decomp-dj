@@ -15,6 +15,7 @@ pub mod gl;
 pub mod hydrate;
 pub mod isolate;
 pub mod libretro;
+pub mod lock;
 pub mod parity;
 pub mod platform;
 pub mod player;

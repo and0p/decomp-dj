@@ -3,3 +3,5 @@
 *.patch -text
 # Scripts bash runs, on Windows too (Git Bash, MSYS2).
 *.sh text eol=lf
+# A project's recorded hashes: a set of lines, merged as their union (docs/segments.md).
+segments.lock merge=union

@@ -125,6 +125,12 @@ impl App {
         let changes = old.iter().chain(&new).filter(|(_, c)| c.changes_state()).map(|(f, _)| *f).min();
         if let Some(from) = changes {
             self.invalidate_from(&id, from);
+        } else if let (Some(col), Some(s), Some(pb)) = (&self.col, &self.session, &mut self.pb) {
+            // Only a note changed (an event): the content is the same, so the pass being
+            // played goes on, and takes a snapshot at a marker it has yet to reach.
+            if let Some(rec) = pb.rec.as_mut().filter(|_| pb.id == id) {
+                s.note_markers(col, rec);
+            }
         }
         self.refresh_frame_dialog();
         Ok(n)

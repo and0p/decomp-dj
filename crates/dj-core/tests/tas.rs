@@ -26,7 +26,7 @@ fn project(tmp: &Path) -> Project {
     std::fs::write(tmp.join("game.nes"), rom()).unwrap();
     std::fs::write(
         tmp.join("config.toml"),
-        "format = 1\nname = \"Game\"\n[rom]\nsha256 = \"\"\npath = \"game.nes\"\n[core]\nname = \"mesen\"\nbuild = \"1\"\n\
+        "format = 2\nname = \"Game\"\n[rom]\nsha256 = \"\"\npath = \"game.nes\"\n[core]\nname = \"mesen\"\nbuild = \"1\"\n\
          [core.options]\nmesen_shift_buttons_clockwise = \"disabled\"\n[hash]\nregions = [\"RAM\"]\n",
     )
     .unwrap();
@@ -67,7 +67,7 @@ fn export_then_import_keeps_what_the_core_sees() {
     let end = ExportEnd { segment: "bbbbbbbb-0000-0000-0000-000000000000", through: None };
     let (movie, warnings) = tas::from_chain(&col, end, Some(&rom), true).unwrap();
     // Both segments are unrecorded: the export says so but goes ahead.
-    assert!(warnings.iter().any(|w| w.contains("dirty")), "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.contains("need playing")), "{warnings:?}");
     assert_eq!(movie.frames.len(), 18);
     let p = pressed(&movie);
     assert_eq!(p[2], vec!["P1 Start"]);

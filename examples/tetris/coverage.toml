@@ -1,3 +1,9 @@
+# Code coverage (docs/coverage.md). With this file in the project, dj gathers the code
+# each segment runs and shows it. Without it, it does neither.
+#
+# regions = ["PRG"]         # gather only these of the core's regions (all of them if not given)
+# include = ["more.toml"]   # more [[unreachable]], [[data]] and [[function]] entries
+
 # What Tetris (USA) holds that its symbol map doesn't say (docs/config.md).
 #
 # Offsets are PRG offsets (CPU address - $8000; the 32 KB PRG is mapped whole at

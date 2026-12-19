@@ -16,6 +16,7 @@ pub(crate) struct InitArgs {
     pub(crate) core_build: Option<String>,
     pub(crate) options: Vec<String>,
     pub(crate) symbols: Option<PathBuf>,
+    pub(crate) coverage: bool,
     pub(crate) no_segment: bool,
     pub(crate) yes: bool,
 }
@@ -28,6 +29,7 @@ struct Answers {
     name: Option<String>,
     core: Option<PathBuf>,
     symbols: Option<PathBuf>,
+    coverage: bool,
     segment: bool,
 }
 
@@ -100,7 +102,7 @@ fn defaults(args: &InitArgs) -> Result<Answers> {
     let rom = args.rom.clone().ok_or_else(|| anyhow!("dj init needs the game's ROM: pass --rom FILE (it asks for it only on a terminal, and not with --yes)"))?;
     let dir = args.dir.clone().unwrap_or_else(|| PathBuf::from(crate::PROJECT_SUBDIR));
     let name = args.name.clone().or_else(|| default_name(&dir, &rom));
-    Ok(Answers { rom, dir, name, core: args.core.clone(), symbols: args.symbols.clone(), segment: !args.no_segment })
+    Ok(Answers { rom, dir, name, core: args.core.clone(), symbols: args.symbols.clone(), coverage: args.coverage || args.symbols.is_some(), segment: !args.no_segment })
 }
 
 /// Asks for each thing the flags didn't say. None when the input ends first.
@@ -214,6 +216,14 @@ fn questions<R: BufRead, W: Write>(io: &mut Asker<R, W>, args: &InitArgs) -> Res
         },
     };
 
+    // A symbol map is for coverage, so it isn't asked of someone who gave one.
+    let coverage = if args.coverage || symbols.is_some() {
+        true
+    } else {
+        let Some(a) = io.yes_no("Track which code the segments run (code coverage)?", false)? else { return Ok(None) };
+        a
+    };
+
     let segment = if args.no_segment {
         false
     } else {
@@ -221,7 +231,7 @@ fn questions<R: BufRead, W: Write>(io: &mut Asker<R, W>, args: &InitArgs) -> Res
         a
     };
 
-    Ok(Some(Answers { rom, dir, name, core, symbols, segment }))
+    Ok(Some(Answers { rom, dir, name, core, symbols, coverage, segment }))
 }
 
 pub(crate) fn init(args: InitArgs) -> Result<i32> {
@@ -245,7 +255,7 @@ pub(crate) fn init(args: InitArgs) -> Result<i32> {
     if asking {
         println!("\nLoading the core with the ROM...");
     }
-    let plan = scaffold::propose(&InitRequest {
+    let mut plan = scaffold::propose(&InitRequest {
         dir: Some(a.dir.clone()),
         name: a.name.clone(),
         rom: a.rom.clone(),
@@ -255,12 +265,15 @@ pub(crate) fn init(args: InitArgs) -> Result<i32> {
         symbols: a.symbols.clone(),
         segment: a.segment.then(|| FirstSegment { title: "Power-on".into(), frames: 60 }),
     })?;
+    plan.coverage = a.coverage;
     if let Some(console) = plan.core_chosen_for {
         println!("core: {} (found for {} ROM)", plan.core.display(), dj_core::platform::with_article(console));
     }
     if !plan.connector {
-        eprintln!("note: this core has no coverage connector; segments will play but record no coverage");
-    } else {
+        if plan.coverage {
+            eprintln!("note: this core has no coverage connector; segments will play but record no coverage");
+        }
+    } else if plan.coverage {
         println!("connector regions:");
         for r in &plan.regions {
             let f = &r.facts;
@@ -330,6 +343,7 @@ fn init_summary(plan: &InitPlan) -> String {
     for s in &c.symbols {
         rows.push(("symbols", format!("{} ({})", s.file, s.format)));
     }
+    rows.push(("coverage", if plan.coverage { "tracked (coverage.toml)".to_string() } else { "not tracked".to_string() }));
     rows.push(("segment", match &plan.segment {
         Some(f) => format!("\"{}\", {} frames from power-on", f.title, f.frames),
         None => "none".into(),
@@ -384,8 +398,9 @@ mod tests {
         std::env::remove_var(dj_core::project::CORE_ENV);
 
         // Enter at every question: the defaults, with the core suggested for the console.
-        let (a, out) = run(&InitArgs { rom: Some(rom.clone()), ..Default::default() }, "\n\n\n\n\n");
-        assert_eq!(a, Some(Answers { rom: rom.clone(), dir: PathBuf::from(".dj"), name: Some("My Game".into()), core: Some(core.clone()), symbols: None, segment: true }));
+        let (a, out) = run(&InitArgs { rom: Some(rom.clone()), ..Default::default() }, "\n\n\n\n\n\n");
+        assert_eq!(a, Some(Answers { rom: rom.clone(), dir: PathBuf::from(".dj"), name: Some("My Game".into()), core: Some(core.clone()), symbols: None, coverage: false, segment: true }));
+        assert!(out.contains("(code coverage)? [y/N]: "), "with no symbol map, coverage is asked about:\n{out}");
         for part in ["Project folder [.dj]: ", "Project name [My Game]: ", "an NES ROM. dj suggests the Mesen core", &format!("Core [{}]: ", core.display()), "[none]: ", "[Y/n]: "] {
             assert!(out.contains(part), "{part:?} not in:\n{out}");
         }
@@ -396,7 +411,8 @@ mod tests {
         let folder = tmp.join("my proj");
         let typed = format!("\nnope.nes\n{}\n{}\nA Game\nmesen_libretro\nnope.mlb\n{}\nmaybe\nn\n", as_typed(&rom), as_typed(&folder), tmp.join("game.mlb").display());
         let (a, out) = run(&InitArgs::default(), &typed);
-        assert_eq!(a, Some(Answers { rom: rom.clone(), dir: folder.clone(), name: Some("A Game".into()), core: Some(core.clone()), symbols: Some(tmp.join("game.mlb")), segment: false }));
+        assert_eq!(a, Some(Answers { rom: rom.clone(), dir: folder.clone(), name: Some("A Game".into()), core: Some(core.clone()), symbols: Some(tmp.join("game.mlb")), coverage: true, segment: false }));
+        assert!(!out.contains("(code coverage)?"), "a symbol map is for coverage, so it isn't asked about:\n{out}");
         for part in ["it needs the file", "There's no file at nope.nes", "Project name [my proj]: ", "There's no file at nope.mlb", "Answer y or n"] {
             assert!(out.contains(part), "{part:?} not in:\n{out}");
         }
@@ -411,7 +427,7 @@ mod tests {
         std::env::set_var(dj_core::platform::CORES_ENV, tmp.join("nowhere"));
         let n64 = tmp.join("game.z64");
         std::fs::write(&n64, [0x80, 0x37, 0x12, 0x40]).unwrap();
-        let (a, out) = run(&InitArgs { rom: Some(n64), ..Default::default() }, &format!("\n\n\n{}\n\n\n", core.display()));
+        let (a, out) = run(&InitArgs { rom: Some(n64), ..Default::default() }, &format!("\n\n\n{}\n\n\n\n", core.display()));
         assert_eq!(a.and_then(|a| a.core), Some(core.clone()));
         assert!(out.contains("an N64 ROM") && out.contains("connectors/mupen64plus/build.sh") && out.contains("Core library file: ") && out.contains("needs a core"), "{out}");
 
@@ -429,7 +445,7 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("config.toml"), "").unwrap();
         std::env::set_var(dj_core::platform::CORES_ENV, tmp.join("cores"));
-        let (a, out) = run(&InitArgs { rom: Some(rom.clone()), ..Default::default() }, &format!("\"{}\"\nelsewhere\n\n\n\n\n", folder.display()));
+        let (a, out) = run(&InitArgs { rom: Some(rom.clone()), ..Default::default() }, &format!("\"{}\"\nelsewhere\n\n\n\n\n\n", folder.display()));
         assert_eq!(a.map(|a| (a.dir, a.name)), Some((PathBuf::from("elsewhere"), Some("elsewhere".into()))));
         assert!(out.contains("already has a project"), "{out}");
 

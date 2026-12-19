@@ -32,6 +32,12 @@ pub struct PlayOptions {
     /// Write what this play produces to the local database (snapshots, previews,
     /// coverage, first hits), if the session has one.
     pub record: bool,
+    /// With `record`: leave out coverage and first hits. The play then isn't written as a
+    /// content (the database's contents all have their coverage, so a clean still fills
+    /// it in); only its snapshots and previews are kept.
+    pub skip_coverage: bool,
+    /// With `record`: leave out the snapshots and previews inside the segment.
+    pub skip_snapshots: bool,
 }
 
 /// One segment being played frame by frame (`Session::begin`, `advance`, `finish`), so
@@ -47,13 +53,19 @@ pub struct Recorder {
     checkpoints: Vec<(u64, String)>,
     shots_wanted: Vec<u64>,
     screenshots: Vec<(u64, Frame)>,
-    record: bool,
+    /// Writes the play as a content at the end.
+    coverage: bool,
+    /// Gathers coverage and first hits for it: `coverage`, in a project that has
+    /// coverage (coverage.toml).
+    gather: bool,
+    /// Stores snapshots and previews inside the segment.
+    snapshots: bool,
     pub key: String,
     body: String,
     store_at: BTreeSet<u64>,
     preview_at: BTreeSet<u64>,
     rec: Recording,
-    seen: Vec<(String, Vec<u8>)>,
+    seen: Vec<(usize, String, Vec<u8>)>,
     /// The last video frame captured (when `advance` was asked to show it).
     pub last_frame: Option<Frame>,
 }
@@ -61,7 +73,7 @@ pub struct Recorder {
 impl Recorder {
     /// Whether this pass takes a save state at the start of frame `f` (see `snapshot_at`).
     pub fn stores_at(&self, f: u64) -> bool {
-        self.record && self.store_at.contains(&f)
+        self.snapshots && self.store_at.contains(&f)
     }
 
     /// The save state this pass took at the start of frame `f`, if it took one.
@@ -72,16 +84,27 @@ impl Recorder {
 
 /// Ports' devices in effect at the start of `id`: project defaults plus ancestors' [DEVICE] lines.
 pub fn devices_at_start(col: &Project, id: &str) -> Result<BTreeMap<u32, u32>> {
+    let chain = col.chain(id)?;
+    devices_after(col, &chain[..chain.len() - 1])
+}
+
+/// Ports' devices in effect once the segments of `chain` (a root first) have played:
+/// project defaults plus their [DEVICE] lines. Where a segment below `chain`'s last starts.
+pub fn devices_after(col: &Project, chain: &[&str]) -> Result<BTreeMap<u32, u32>> {
+    devices_after_in(&col.config.ports, &col.segments, chain)
+}
+
+/// `devices_after`, for segments that aren't a project's (those read back from its files).
+pub fn devices_after_in(ports: &[crate::project::PortConfig], segments: &BTreeMap<String, Segment>, chain: &[&str]) -> Result<BTreeMap<u32, u32>> {
     let mut devs = BTreeMap::new();
-    for p in &col.config.ports {
+    for p in ports {
         if p.port == 0 {
             bail!("config.toml ports start at 1");
         }
         devs.insert(p.port - 1, device_from_name(&p.device)?);
     }
-    let chain = col.chain(id)?;
-    for anc in &chain[..chain.len() - 1] {
-        for l in &col.segments[*anc].lines {
+    for anc in chain {
+        for l in &segments[*anc].lines {
             if let Command::Device { port, device } = l.command {
                 devs.insert(port, device);
             }
@@ -466,28 +489,33 @@ impl Session {
             shots_wanted.push(frames - 1);
         }
         let record = opts.record && self.cache.is_some();
+        let (coverage, snapshots) = (record && !opts.skip_coverage, record && !opts.skip_snapshots);
+        let gather = coverage && col.coverage_on();
         let (mut store_at, mut preview_at) = (BTreeSet::new(), BTreeSet::new());
         let (mut key, mut body, mut seen) = (String::new(), String::new(), vec![]);
-        if let (true, Some(c)) = (record, &self.cache) {
+        if let (true, Some(c)) = (coverage || snapshots, &self.cache) {
             let st = &c.settings;
             body = cache::body_hash(r, &devices)?;
             key = cache::content_key(&self.setup_id, &start_hash, &body);
-            store_at.insert(0);
-            if st.diff_every > 0 {
-                store_at.extend((st.diff_every..frames).step_by(st.diff_every as usize));
+            if snapshots {
+                store_at.insert(0);
+                if st.diff_every > 0 {
+                    store_at.extend((st.diff_every..frames).step_by(st.diff_every as usize));
+                }
+                if st.preview_start && frames > 0 {
+                    preview_at.insert(0);
+                }
+                Self::at_markers(st, r, 0..frames, &mut store_at, &mut preview_at);
             }
-            let markers: Vec<u64> = cache::marker_frames(r).into_iter().filter(|f| *f < frames).collect();
-            if st.diff_at_markers {
-                store_at.extend(markers.iter().copied());
-            }
-            if st.preview_start && frames > 0 {
-                preview_at.insert(0);
-            }
-            if st.preview_markers {
-                preview_at.extend(markers.iter().copied());
-            }
-            for reg in self.core.coverage_regions() {
-                seen.push((reg.name, reg.flags));
+            if gather {
+                // Every region the connector reports, or those coverage.toml's `regions`
+                // names. `at` is the connector's own index of each.
+                let only = col.coverage_regions();
+                for (at, reg) in self.core.coverage_regions().into_iter().enumerate() {
+                    if only.is_empty() || only.iter().any(|r| r.eq_ignore_ascii_case(&reg.name)) {
+                        seen.push((at, reg.name, reg.flags));
+                    }
+                }
             }
         }
         Ok(Recorder {
@@ -500,7 +528,9 @@ impl Session {
             checkpoints: vec![],
             shots_wanted,
             screenshots: vec![],
-            record,
+            coverage,
+            gather,
+            snapshots,
             key,
             body,
             store_at,
@@ -509,6 +539,30 @@ impl Session {
             seen,
             last_frame: None,
         })
+    }
+
+    /// The frames in `within` where a pass of `r` stores a snapshot and a preview for a
+    /// marker, by the database's settings.
+    fn at_markers(st: &cache::CacheSettings, r: &Segment, within: std::ops::Range<u64>, store_at: &mut BTreeSet<u64>, preview_at: &mut BTreeSet<u64>) {
+        for f in cache::marker_frames(r).into_iter().filter(|f| within.contains(f)) {
+            if st.diff_at_markers {
+                store_at.insert(f);
+            }
+            if st.preview_markers {
+                preview_at.insert(f);
+            }
+        }
+    }
+
+    /// Tells a pass in progress of markers added since it began, so the frames it has yet
+    /// to run get their snapshot and preview too. A marker is no part of the content
+    /// (`cache::body_hash`), so the pass goes on as it was; a marker on a frame it has
+    /// already run gets its snapshot from the next pass.
+    pub fn note_markers(&self, col: &Project, rec: &mut Recorder) {
+        let (Some(c), Some(r)) = (&self.cache, col.segments.get(&rec.id)) else { return };
+        if rec.snapshots {
+            Self::at_markers(&c.settings, r, rec.f..rec.frames, &mut rec.store_at, &mut rec.preview_at);
+        }
     }
 
     /// Runs the recorder's next frame. `show` captures its video into `last_frame`.
@@ -524,14 +578,14 @@ impl Session {
             let h = self.state_hash(col)?;
             rec.checkpoints.push((f, h));
         }
-        if rec.record && rec.store_at.contains(&f) {
+        if rec.snapshots && rec.store_at.contains(&f) {
             // Frame 0 is where the pass started: its hash is already known.
             let h = if f == 0 { rec.start_hash.clone() } else { self.state_hash(col)? };
             let s = self.state_to_store()?;
             rec.rec.snapshots.push((f, h, s));
         }
         let want_shot = rec.shots_wanted.contains(&f);
-        let want_preview = rec.record && rec.preview_at.contains(&f);
+        let want_preview = rec.snapshots && rec.preview_at.contains(&f);
         let out = self.step(col, &rec.id, f, show || want_shot || want_preview)?;
         if let Some(frame) = out {
             if want_shot {
@@ -546,13 +600,13 @@ impl Session {
                 rec.last_frame = Some(frame);
             }
         }
-        if rec.record {
+        if rec.gather {
             // Gathers what ran into `seen` frame by frame, so the connector may be cleared
             // between frames (the GUI does, for its activity glow), and notes the first frame
             // each ROM byte ran as an opcode within this segment.
             for i in 0..rec.seen.len() {
-                let Some(cur) = self.core.coverage_slice(i) else { continue };
-                let (name, seen) = &mut rec.seen[i];
+                let Some(cur) = self.core.coverage_slice(rec.seen[i].0) else { continue };
+                let (_, name, seen) = &mut rec.seen[i];
                 if seen.len() < cur.len() {
                     seen.resize(cur.len(), 0);
                 }
@@ -585,8 +639,8 @@ impl Session {
     pub fn finish(&mut self, col: &Project, mut rec: Recorder) -> Result<SegmentResult> {
         let end_hash = self.state_hash(col)?;
         let ticks = if col.config.tick.is_some() { self.core.tick_count() } else { None };
-        let coverage = if rec.record {
-            std::mem::take(&mut rec.seen).into_iter().map(|(name, flags)| CoverageRegion { name, flags }).collect()
+        let coverage = if rec.coverage {
+            std::mem::take(&mut rec.seen).into_iter().map(|(_, name, flags)| CoverageRegion { name, flags }).collect()
         } else {
             self.core.coverage_regions()
         };
@@ -594,13 +648,20 @@ impl Session {
         let has_children = !col.children(Some(&rec.id)).is_empty();
         let poked = col.segments[&rec.id].is_poked();
         if let Some(c) = &mut self.cache {
-            if rec.record {
+            if rec.coverage {
                 if has_children {
                     rec.rec.snapshots.push((rec.frames, end_hash.clone(), end_state.clone()));
                 }
                 rec.rec.coverage = coverage.iter().map(|r| (r.name.clone(), r.flags.clone())).collect();
-                let row = ContentRow { key: rec.key.clone(), segment_id: rec.id.clone(), start_hash: rec.start_hash.clone(), end_hash: end_hash.clone(), body: rec.body.clone(), frames: rec.frames, ticks };
+                let row = ContentRow { key: rec.key.clone(), segment_id: rec.id.clone(), start_hash: rec.start_hash.clone(), end_hash: end_hash.clone(), body: rec.body.clone(), frames: rec.frames, ticks, coverage: rec.gather };
                 c.record(&row, &rec.rec)?;
+            } else if rec.snapshots {
+                // No coverage, so no content: the pass's snapshots and previews are kept
+                // as those of a pass cut short are, with the end state among them.
+                if has_children {
+                    rec.rec.snapshots.push((rec.frames, end_hash.clone(), end_state.clone()));
+                }
+                c.record_snapshots(&rec.key, &rec.rec)?;
             } else if has_children {
                 c.put_snapshot(&end_hash, &end_state)?;
             }
@@ -624,7 +685,7 @@ impl Session {
     /// was edited): keeps the snapshots and previews it took, which are still right for its
     /// content, and drops the rest.
     pub fn keep_snapshots(&mut self, rec: Recorder) -> Result<()> {
-        if let (true, Some(c)) = (rec.record, &mut self.cache) {
+        if let (true, Some(c)) = (rec.snapshots, &mut self.cache) {
             if !rec.rec.snapshots.is_empty() || !rec.rec.images.is_empty() {
                 c.record_snapshots(&rec.key, &rec.rec)?;
             }

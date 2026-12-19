@@ -33,12 +33,12 @@ pub struct Totals {
     pub played_only_instructions_covered: usize,
     pub executed_bytes_by_region: BTreeMap<String, usize>,
     pub executed_outside_symbols: usize,
-    /// Instructions inside annotations.toml's `[[unreachable]]` ranges (left out of the
+    /// Instructions inside coverage.toml's `[[unreachable]]` ranges (left out of the
     /// counts above).
     pub unreachable_instructions: usize,
     /// PRG bytes inside `[[data]]` ranges: never read as code, never counted.
     pub data_bytes: usize,
-    /// Functions annotations.toml leaves nothing of (all unreachable or data): left out of
+    /// Functions coverage.toml leaves nothing of (all unreachable or data): left out of
     /// the function counts and lists.
     pub annotated_functions: usize,
     /// Segments left out because they are dirty, or have not been played yet.
@@ -95,7 +95,7 @@ impl AnnotationWarning {
     pub fn text(&self, col: &Project) -> String {
         let names: Vec<String> = self.segments.iter().take(3).map(|id| col.segments.get(id.as_str()).map(|r| format!("\"{}\"", r.title())).unwrap_or_else(|| id.clone())).collect();
         let more = if self.segments.len() > 3 { format!(" and {} more", self.segments.len() - 3) } else { String::new() };
-        format!("annotations.toml {} ({}) ran as code at {} in {}{more}", self.entry, self.range, self.at, names.join(", "))
+        format!("coverage.toml {} ({}) ran as code at {} in {}{more}", self.entry, self.range, self.at, names.join(", "))
     }
 }
 
@@ -141,11 +141,11 @@ pub struct Detail {
     pub unreachable: Vec<(u64, u64)>,
     /// PRG ranges of `[[data]]` entries (inclusive).
     pub data: Vec<(u64, u64)>,
-    /// annotations.toml as read for this report.
+    /// coverage.toml as read for this report.
     pub annotations: Annotations,
     /// The region the report rolls up (`analysis::code_region`): "PRG" on the NES.
     pub region: String,
-    /// Functions left out because annotations.toml leaves nothing of them to count.
+    /// Functions left out because coverage.toml leaves nothing of them to count.
     pub annotated_functions: Vec<analysis::Function>,
 }
 
@@ -232,7 +232,7 @@ pub fn build_report_with(col: &Project, conn: &Connection, rom: Option<&[u8]>, s
         Some(s) => s.to_string(),
         None => conn
             .query_row("SELECT setup FROM contents ORDER BY played_at DESC LIMIT 1", [], |r| r.get(0))
-            .context("nothing has been played into the local database yet; run `dj clean` first")?,
+            .context("nothing has been played into the local database yet; run `dj verify` first")?,
     };
     let keys = cache::current_keys(conn, col, &setup)?;
     // What the connector said about its regions when this setup was played.
@@ -240,6 +240,10 @@ pub fn build_report_with(col: &Project, conn: &Connection, rom: Option<&[u8]>, s
     let code = analysis::code_region(&facts);
     let code = code.as_str();
     let mut notes = vec![];
+    let only = col.coverage_regions();
+    if !only.is_empty() && !only.iter().any(|r| r.eq_ignore_ascii_case(code)) {
+        notes.push(format!("coverage.toml's `regions` ({}) leave out {code}, the region the game's code runs in, so none of it is gathered", only.join(", ")));
+    }
     let mut cov: BTreeMap<String, BTreeMap<String, Vec<u8>>> = BTreeMap::new();
     let mut ticks: HashMap<String, Option<i64>> = HashMap::new();
     let (mut dirty_segments, mut unplayed_segments) = (0, 0);
@@ -293,11 +297,11 @@ pub fn build_report_with(col: &Project, conn: &Connection, rom: Option<&[u8]>, s
         ticks.insert(id.clone(), t.flatten());
     }
     if cov.is_empty() && unsaved_prg.is_empty() && dirty_prg.is_empty() {
-        bail!("no segment has coverage recorded for its current content (was the core built with a coverage connector?); run `dj clean`");
+        bail!("no segment has coverage recorded for its current content (was the core built with a coverage connector?); run `dj verify`");
     }
     let ann = Annotations::load(&col.root)?;
     let unreachable = ann.ranges(Kind::Unreachable, code);
-    // Data: annotations.toml's `[[data]]`, and what the symbol maps mark (ARM ELF `$d`).
+    // Data: coverage.toml's `[[data]]`, and what the symbol maps mark (ARM ELF `$d`).
     let mut data = ann.ranges(Kind::Data, code);
     data.extend(analysis::project_map_data(col, rom, &facts, code)?);
     data.sort();
@@ -306,7 +310,7 @@ pub fn build_report_with(col: &Project, conn: &Connection, rom: Option<&[u8]>, s
     let is_data = |off: u64| in_ranges(&data, off);
 
     // Symbols -> analyzed functions in the code region, by its instruction set's decoder,
-    // with annotations.toml's functions merged in and its data skipped.
+    // with coverage.toml's functions merged in and its data skipped.
     let mut analyzed: Vec<AnalyzedFunction> = vec![];
     let funcs: Vec<_> = analysis::project_functions_with(col, rom, &ann, &facts)?.into_iter().filter(|(f, _)| f.region == code).collect();
     // The decoder comes from the region's instruction set; with nothing recorded, an NES
@@ -527,7 +531,7 @@ pub fn build_report_with(col: &Project, conn: &Connection, rom: Option<&[u8]>, s
         npi = units.iter().filter(|u| hit(Some(&played_prg), **u)).count();
     }
 
-    // Code that ran where annotations.toml says none can: the first offset per entry, and
+    // Code that ran where coverage.toml says none can: the first offset per entry, and
     // every segment that counts that ran any of it.
     let mut annotation_warnings = vec![];
     for e in ann.entries.iter().filter(|e| e.region == code && e.kind != Kind::Function) {

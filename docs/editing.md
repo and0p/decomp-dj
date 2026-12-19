@@ -95,7 +95,7 @@ hashes, and a length chosen by the author. It starts where the segment ends.
 - The state hash at the cut (at the start of frame `f`, after the first part
   has run) becomes the first part's `end-hash` and the second part's
   `start-hash`. Because the same frames still run with the same inputs, the
-  second part and everything below it stay clean.
+  second part and everything below it keep their hashes.
 - Every segment starts with all inputs released ([frames](segments.md#frames)). So for each
   input held across the cut, the second part gets a line at frame 0 that sets
   it again.
@@ -120,11 +120,11 @@ after the child, to keep the moment the split marked.
 **Delete.** Removes a segment and everything below it. **Delete, keep children** removes
 only the segment: its children move up to its parent (or become root segments, starting
 from power-on), and since they now start from another state they lose their hashes and
-turn dirty, with everything below them.
+need play again, with everything below them.
 
 **Move.** Gives a segment another parent, or makes it a root segment. It now starts where
 the new parent ends, so its `start-hash`, checkpoints and `end-hash` go and it and
-everything below turn dirty; its inputs stay as they are. A segment that gets a parent
+everything below need play again; its inputs stay as they are. A segment that gets a parent
 drops its own save file or snapshot, which only a root segment has. A segment can't move
 below itself.
 
@@ -132,7 +132,7 @@ below itself.
 `end-hash` and any checkpoints past the new end. A segment cannot be shortened
 past its last body line. On a root segment, choosing or clearing its save (a snapshot, `snapshot`, or
 a save file, `sram`) changes how it starts: the file is copied into `blobs/` under the name shown below it, and the segment drops its
-`start-hash`, checkpoints and `end-hash`, so it and everything below turn dirty.
+`start-hash`, checkpoints and `end-hash`, so it and everything below need play again.
 
 **Duplicate.** A copy of the segment beside it: same parent, same lines and hashes, a new
 id and "(copy)" after the title. For a segment with children it asks "Duplicate N children?
@@ -143,9 +143,10 @@ is copied under the copy, each with a new id) or **Just this segment**.
 
 Changing an input or a `[WRITE]` drops the segment's `end-hash` and every checkpoint after
 the first edited frame, because those states are no longer known. The segment and
-everything below it turn dirty, until it is played to its end and the new hashes are
+everything below it need play, until it is played to its end and the new hashes are
 recorded ([playback.md](playback.md#recording-hashes)). Editing only `[EVENT]`
-lines changes no state, so it keeps every hash.
+lines changes no state, so it keeps every hash, and the segment stays
+[verified](playback.md#status) with its coverage counted.
 
 ## In the GUI
 
@@ -164,8 +165,9 @@ The Edit menu (below Undo, Cut, Copy, Paste and Select all), and right-click in 
 - **Duplicate**: a copy beside the segment, asking first whether to copy what is below it too.
 - **Branch at playhead**: splits the segment right after the playhead and starts an empty second path beside the rest.
 - **Split at playhead**: just the split. The first part becomes "(first N frames)" in the old place.
+- **Trim to playhead** (Edit menu): ends the segment on the frame shown and cuts the frames after it. It asks first when lines sit after the playhead (they are removed) or the segment has children (they would start from an earlier frame, so they and everything below need playing again). The segment needs playing to its new end. It has no shortcut until one is given in File > Keyboard mapping…, and is off while recording.
 - **Properties**: title and length, and for a root segment its **Save**: what it starts from. The list has power-on at the top, then the snapshots and the save files already in the project's `blobs/` under their own headings (name and size; hover for the segments that start from each), then **A snapshot from disk…** and **A save file from disk…**. With more than five files, typing narrows the list. Choosing one replaces the other kind: a snapshot already carries the game's save. (`dj new --snapshot FILE --sram FILE` still makes a root with both, and Properties shows both until one is chosen.) **Clear** goes back to power-on. **Name in blobs/** under it is the file's name: set it for a file from disk, or change it to rename the file that is there ([segments.md](segments.md#blobs)).
-- **Save** and **Revert** (right-click only; also File > Save selected segment and Revert selected segment): write just this segment's file, or drop just its unsaved changes and put back its saved file, leaving other edits alone. Revert is one undo step. Save is off while the segment's parent has never been saved, and Revert for a segment that has never been saved (Delete removes it).
+- **Save** and **Revert** (right-click only; also File > Save selected segment and Revert selected segment): write just this segment's file (and its line of `segments.lock`), or drop just its unsaved changes and put back what is saved for it, leaving other edits alone. Revert is one undo step. Save is off while the segment's parent has never been saved, and Revert for a segment that has never been saved (Delete removes it).
 - **Join with parent** (only for a segment with no siblings): the confirmation has "Leave a marker", on by default, with an editable text that starts as the child's title. An event at the join frame keeps whatever moment made the author split there ("menu fully open", "victory pose finished").
 - **Join with only child** (only for a segment with exactly one child): the same join, offered on the parent. It opens the same confirmation.
 - **Join chain…** (when the only child has an only child of its own): joins every only child below the segment into it, down to the first segment with no children or several. The confirmation lists the segments and total frames, and "Leave markers" puts an event with each joined segment's title at its join frame. One undo takes it all back.
@@ -238,7 +240,7 @@ stepping** on, stepping forward (or recording a frame) puts the stick in the sam
 on every frame stepped onto, so a held direction is a matter of setting it once and
 stepping, or holding the step key; playing or jumping to a frame doesn't carry it. A drag is one undo step, and so is a whole run of held frames.
 
-While recording in real time (record on, playing, not frame by frame) the pad is a stick
+While a recording plays (record on, playing) the pad is a stick
 being held: its position goes into each frame as it plays, alongside the keys held, and
 play carries on. Without Hold the stick is only written while the point is dragged, and
 the frames after you let go keep what they had; with Hold the position stays until you
@@ -263,7 +265,7 @@ Turned off, an edit redraws the frame you were on instead.
 Either way, the ruler shows a band over the frames whose hashes aren't known, in the colour
 of the segment's tree dot (orange): from the first edited frame of a segment whose hashes
 aren't recorded, over the whole of one that starts somewhere its parent no longer ends. It shrinks as playback runs through frames not played
-since the edit, and goes when the segment is clean again, which reaching its end does when
+since the edit, and goes when the segment's hashes are recorded again, which reaching its end does when
 it can ([playback.md](playback.md#recording-hashes)). Hover it for what is missing. While
 the picture still shows a frame from before the edit and the new one is being worked out,
 it is dimmed.
@@ -286,7 +288,7 @@ the marker lane at the playhead: type what happens and press Enter. Shift+Enter 
 starts another event on the same frame; Escape cancels. Clicking an event's marker opens
 the same editor with its text, its frame and **Delete**. Dragging an event's marker moves it
 to another frame. Events change nothing in the game, so adding, editing, moving or deleting
-one keeps every hash. Each change is one undo step.
+one keeps every hash and the segment's status. Each change is one undo step.
 
 **The frame dialog.** Clicking any other marker (a RAM write, a box standing for several
 lines) opens the frame's lines: each with what it does ("✏ RAM 0x451 ← 63 0A"), **Edit**
@@ -306,8 +308,8 @@ Edit > **Undo** / **Redo** (Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z or Ctrl+Y) cover every 
 edits, cut and paste, frame lines, renames, segment properties, using a new end hash, new
 segments, splits, branches, joins and deletes. Hashes recorded because of an edit (reaching
 a segment's end after changing it, say, and the segments below it that the local database
-can then clean) join that edit's step, so one undo takes back the change and what it
-caused. A clean is a step of its own. A segment that undo or redo brings back to exactly
+can then answer for) join that edit's step, so one undo takes back the change and what it
+caused. A verify is a step of its own. A segment that undo or redo brings back to exactly
 what its saved file holds counts as saved again. The history holds 200 steps and is cleared
 when a project is opened or reloaded. A segment removed by undo has its file deleted on the
 next Save.

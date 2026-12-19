@@ -186,7 +186,7 @@ pub fn check(dir: &Path, local: &Local, a: CheckArgs) -> Result<i32> {
             continue;
         }
         if !a.dirty && col.tree_status(id) != Status::Clean {
-            line("dirty", "not checked; --dirty checks it, or clean it first".into(), 0, &mut rows);
+            line("dirty", "not checked: it needs playing, so its recorded hashes don't hold; --dirty checks it anyway, or verify it first".into(), 0, &mut rows);
             continue;
         }
         let n = r.frames().unwrap_or(0);

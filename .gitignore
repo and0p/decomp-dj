@@ -10,3 +10,7 @@ dist/
 
 # Local-only example: WWF No Mercy (the ROM is not ours to ship)
 examples/nomercy/
+
+# Local secrets (OpenRouter key etc.)
+.env
+.env.local

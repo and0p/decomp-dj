@@ -10,7 +10,7 @@ The same queries are CLI commands with `--json` ([cli.md](cli.md)), for scripts 
 
 ## Setting it up
 
-Build `dj` ([install.md](install.md)), clean the project once (`dj clean`), then
+Build `dj` ([install.md](install.md)), verify the project once (`dj verify`), then
 add the server to the agent's client. For Claude Code:
 
 ```sh
@@ -77,12 +77,12 @@ there is more.
 
 | Tool | Returns |
 | --- | --- |
-| `xref(addr)` | Segments that run this code, best first (counting before dirty, shallow, early): the first frame that runs it, its depth, and the nearest stored snapshot |
+| `xref(addr)` | Segments that run this code, best first (counting before not counting, shallow, early): the first frame that runs it, its depth, and the nearest stored snapshot |
 | `coverage_summary()` | Instructions, blocks and functions covered, segments left out, the segments that add most |
 | `gaps(sort, only)` | Functions with uncovered code. `sort=size` puts the most uncovered first; `sort=nearness` puts first those a covered branch skips. `only=never\|partial\|all` |
 | `function(addr)` | Every block of one function: covered or not, the first segment and frame that runs it, where control goes next; its callers (direct calls, and jumps from other functions: JSR and JMP on the 6502, JAL and J on MIPS) and whether they run; the segments that enter it |
 | `frontier(addr?)` | Covered branches and calls that lead into uncovered code, with the segments and frames that run that branch. For an address in uncovered code, the ways into its block; for a function never entered, its covered callers; with none, the largest across the ROM |
-| `segments(filter?)` | The tree: id, title, parent, frames, status, poked, children |
+| `segments(filter?)` | The tree: id, title, parent, frames, status (`verified`, `needs play` or `changed`, as [`dj status`](playback.md#status) gives it), why (for one that needs play: `unrecorded`, `stale`, `waiting`, `not played here` or `no coverage`), poked, children |
 | `blobs()` | The snapshots and save files in `blobs/` that root segments start from: file, kind, content hash, size and the segments that use each ([segments.md](segments.md#blobs)) |
 | `parity_summary(compare?, limit?)` | Parity with a comparison core ([below](#parity)): instructions that ran, as parity, failed, failed with an older build or not checked; the functions with the most failed or unchecked code; the failures kept, newest first |
 | `parity_failures(compare?, addr?, old?)` | The failures kept, newest first: segment and frame, where in the frame the core gave its verdict (`at`: its breakpoint's name, or "the frame end"), the last jump before it (`jump_segment`, `jump_frame`: the run that found it started there) and how many frames from there were pre-roll, the reason, and whether it failed with the build there is now. `addr` keeps those whose failing frame ran that code (a function's start: any of it); `old=true` only older builds', `old=false` only this build's |
@@ -102,7 +102,7 @@ only NES ROMs work: on others `gaps` returns the same error as `function`.
 Agents can also read the project directly: segment files, `config.toml`, symbol maps and
 `report/` are plain text, and `dj sql` or `sqlite3` read `.local/cache.db` (query its
 [views](database.md#views), whose columns stay, rather than its tables). Writing the
-database directly isn't safe; everything in it can be rebuilt by cleaning.
+database directly isn't safe; everything in it can be rebuilt by verifying.
 
 ## Traces
 
@@ -171,12 +171,21 @@ u16(RAM:0x10) > 1000             a value as the console's CPU sees it: u8 s8 u16
 s32(RAM:0x1599A4) == 0x22        (No Mercy: player 1's action state)
 ran(practiceDoClick+0x2b)        that code ran as an opcode since the call started
 frame >= 300                     frames since the call started
+tick >= 12                       game logic ticks since the call started
 RAM:0x44 == 2 && !(RAM:0x45 & 0x80)
 ```
 
 Operators, loosest first: `||`, `&&`, comparisons, `|`, `&`, `+ -`, prefix `!` and `-`.
 Numbers are decimal or `0x` hex. Values are whole numbers: `f32` is rounded down, so
 `f32(...) >= 100` means what it says, and `f32(...) > 100` means at least 101.
+
+**Ticks.** `tick` counts the project's logic ticks ([`[tick]`](config.md#tick-optional)):
+the calls to the game's per-tick function. It is the clock to time inputs by in a game whose
+logic doesn't run once a frame: No Mercy runs a tick every two frames in a quiet singles
+match and slower with four wrestlers, so `step(press=["B"], until="tick >= 12",
+max_frames=60)` holds B for twelve of the game's ticks whatever the speed. A project with
+no `[tick]` gets an error that says so. Every call that runs frames also returns
+`ticks_run` when the project counts ticks.
 
 **Typed reads and byte order.** A typed read takes the console's address within the region
 and reads in the console's byte order, through however the core stores the region. Most
@@ -206,7 +215,7 @@ expression is its own name):
 
 returns, with the usual frame and inputs held,
 `"values": {"state": 1, "x": -144.71, "z": 199.63}`. `f32` keeps its fraction here; every
-other value is a whole number. Expressions are as in conditions, without `ran(...)`. A bot
+other value is a whole number. Expressions are as in conditions, without `ran(...)` or `tick`. A bot
 that reads the game's state every few frames needs one call per decision this way, not two.
 
 ### Buttons
@@ -235,7 +244,7 @@ job, from screenshots and memory reads; conditions are for running at full speed
 A draft is an ordinary segment file in `.local/drafts/`, with a few extra `draft-` header
 fields (where it came from, a note, a condition it was searched for). The GUI shows drafts
 in the tree as unsaved segments ([below](#the-gui)). They are not counted in coverage or
-`xref` until saved (`dj summary` shows what they would add), and `dj clean` skips them.
+`xref` until saved (`dj summary` shows what they would add), and `dj verify` skips them.
 
 | Tool | What it does |
 | --- | --- |
@@ -245,7 +254,7 @@ in the tree as unsaved segments ([below](#the-gui)). They are not counted in cov
 | `drafts()`, `draft(id)` | List them, or read one's text |
 | `discard_draft(id)` | Deletes it |
 | `save_draft(id, title?, parent?)` | Needs `--allow save`. Plays the draft once with recording on, writes its hashes, and moves it to `segments/` as a normal segment file (so it is a normal diff in git, undone with `git restore` or `rm`). A draft whose parent is a draft waits for that one to be saved first |
-| `new_root(from, frame?, start?, title?, frames=600, name?)` | Needs `--allow save`. Makes a root segment that starts where segment `from` is at the start of `frame` (default: its end), and saves it with its blob ([a root from a snapshot](editing.md#a-root-from-a-snapshot)). `start: "snapshot"` (the default) starts from the core's state there, with the inputs held and the devices plugged in carried onto frame 0; the reply carries the note on what a snapshot holds unless the project is marked shareable. `start: "save"` powers on with the game's save RAM as it is there and copies nothing else. The new root's own hashes are recorded the first time it is played (`dj clean`) |
+| `new_root(from, frame?, start?, title?, frames=600, name?)` | Needs `--allow save`. Makes a root segment that starts where segment `from` is at the start of `frame` (default: its end), and saves it with its blob ([a root from a snapshot](editing.md#a-root-from-a-snapshot)). `start: "snapshot"` (the default) starts from the core's state there, with the inputs held and the devices plugged in carried onto frame 0; the reply carries the note on what a snapshot holds unless the project is marked shareable. `start: "save"` powers on with the game's save RAM as it is there and copies nothing else. The new root's own hashes are recorded the first time it is played (`dj verify`) |
 
 Text uses the segment body format ([segments.md](segments.md#input-lines)):
 
@@ -328,7 +337,7 @@ that machine (`[mcp] gui` in `.local/local.toml`). The right of the status bar s
 state: `MCP off`, or the number of agent sessions running, and whether you are following one
 or sharing your view.
 
-- **Drafts** appear in the tree as unsaved segments (yellow italics), marked `agent` (and the session they are open in). They are part of the editor's tree like your own unsaved work: playing one to its end records its hashes, Clean all segments cleans it, the Functions tab shows what it adds, and **File > Save** moves it into `segments/` with any edits you made. **Delete** removes one (its file goes when you save), and undo brings it back. A draft still open in an agent session is light blue and read-only, stays a draft when you save, and isn't recorded into; right-click it to **Follow session**, or **Take over** to have the session let go of it (it closes at the agent's next call, keeping the draft) and make it yours.
+- **Drafts** appear in the tree as unsaved segments (yellow italics), marked `agent` (and the session they are open in). They are part of the editor's tree like your own unsaved work: playing one to its end records its hashes, Verify all segments verifies it, the Functions tab shows what it adds, and **File > Save** moves it into `segments/` with any edits you made. **Delete** removes one (its file goes when you save), and undo brings it back. A draft still open in an agent session is light blue and read-only, stays a draft when you save, and isn't recorded into; right-click it to **Follow session**, or **Take over** to have the session let go of it (it closes at the agent's next call, keeping the draft) and make it yours.
 - **MCP > Follow an agent session** lists running sessions (`dj mcp` publishes them in `.local/mcp/`). Following one shows its draft at the agent's frame as it plays, with its inputs filling the piano roll. **Stop following** takes the view back.
 - **MCP > Share my view with agents** writes the segment and frame you are on to `.local/mcp/gui.json`, which the agent reads with `gui_view`. Ask it to look at what you're looking at, or to take it from there: it opens a session at that point, and you can follow it.
 - **MCP > Show agent drafts** hides or shows them.

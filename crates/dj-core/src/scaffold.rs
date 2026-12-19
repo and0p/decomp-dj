@@ -92,6 +92,9 @@ pub struct InitPlan {
     pub symbols: Option<PathBuf>,
     /// What `write` does with the symbol map.
     pub symbols_place: SymbolsPlace,
+    /// Whether the project tracks coverage: `write` then makes its coverage.toml
+    /// (docs/coverage.md). On when there is a symbol map, which is for nothing else.
+    pub coverage: bool,
     /// A file name to copy the ROM to in the project's folder (`rom_copy_path`); the
     /// project then uses the copy. None: the ROM is used where it is.
     pub copy_rom: Option<String>,
@@ -295,7 +298,7 @@ pub fn propose_with(req: &InitRequest, profiles: ProfileLookup) -> Result<InitPl
         cache,
         compare: vec![],
     };
-    Ok(InitPlan { dir, rom: req.rom.clone(), core: core_path, core_chosen_for, segment: req.segment.clone(), symbols: req.symbols.clone(), symbols_place: SymbolsPlace::InPlace, copy_rom: None, gitignore: true, config, connector: p.connector, regions: p.regions, console: profile.map(|c| c.console), notes, controllers })
+    Ok(InitPlan { dir, rom: req.rom.clone(), core: core_path, core_chosen_for, segment: req.segment.clone(), symbols: req.symbols.clone(), symbols_place: SymbolsPlace::InPlace, coverage: req.symbols.is_some(), copy_rom: None, gitignore: true, config, connector: p.connector, regions: p.regions, console: profile.map(|c| c.console), notes, controllers })
 }
 
 /// The core dj would make a ROM's project with, and whether it is on this machine.
@@ -375,7 +378,7 @@ fn find_core(req: &InitRequest) -> Result<(PathBuf, Option<&'static str>)> {
 }
 
 /// What a project's folder holds itself: a ROM's copy can't take one of these names.
-const PROJECT_ENTRIES: [&str; 7] = ["config.toml", "annotations.toml", ".gitignore", ".local", "segments", "blobs", "symbols"];
+const PROJECT_ENTRIES: [&str; 8] = ["config.toml", "coverage.toml", "annotations.toml", ".gitignore", ".local", "segments", "blobs", "symbols"];
 
 /// Where a copy of `rom` named `name` goes in the project's folder `dir`, or why it can't:
 /// `name` must be a file's name alone, not one of the project's own, and not a file that is
@@ -576,6 +579,9 @@ impl InitPlan {
         }
         let path = dir.join("config.toml");
         std::fs::write(&path, toml::to_string_pretty(&config)?)?;
+        if self.coverage || !config.symbols.is_empty() {
+            std::fs::write(dir.join(crate::annotations::FILE), crate::annotations::HEADER)?;
+        }
         let mut col = Project::open(dir)?;
         let rom = match &copy {
             Some(dest) => {

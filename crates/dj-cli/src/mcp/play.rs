@@ -165,8 +165,8 @@ fn watch_list(a: &Args) -> Result<Vec<(String, String)>> {
     }
     for (name, e) in &out {
         let x = dj_core::condition::Expr::parse(e).with_context(|| format!("watch `{name}`"))?;
-        if x.uses_ran() {
-            bail!("watch `{name}`: ran(...) is for conditions, not watches");
+        if x.uses_ran() || x.uses_tick() {
+            bail!("watch `{name}`: ran(...) and tick are for conditions, not watches");
         }
     }
     Ok(out)
@@ -694,10 +694,14 @@ impl Server {
         if path.exists() {
             bail!("{} exists already", path.display());
         }
-        dj_core::project::write_atomic(&path, &r.to_text())?;
+        // Through the project, so the hashes go to segments.lock and not into the file.
+        let mut col = dj_core::project::Project::open(&self.root())?;
+        col.segments.insert(d.id.clone(), r);
+        col.paths.insert(d.id.clone(), path.clone());
+        col.save_segment(&d.id)?;
         std::fs::remove_file(&d.path)?;
         self.project = None;
-        Ok(Reply::Json(json!({"segment": d.id, "path": path, "start_hash": v["start_hash"], "end_hash": v["end_hash"], "note": note, "hint": "a normal segment file now: review it with git diff, undo with git restore/rm"})))
+        Ok(Reply::Json(json!({"segment": d.id, "path": path, "start_hash": v["start_hash"], "end_hash": v["end_hash"], "note": note, "hint": format!("a normal segment file now, with its hashes in {}: review both with git diff, undo with git restore/rm", dj_core::lock::FILE)})))
     }
 
     fn trace(&mut self, name: &str, a: &Args) -> Result<Reply> {

@@ -68,11 +68,11 @@ fn real_main() -> Result<()> {
         std::process::exit(2);
     }
     let cli = Cli::parse();
-    if let Cmd::Init { dir, name, rom, core, core_build, options, symbols, no_segment, yes } = &cli.cmd {
+    if let Cmd::Init { dir, name, rom, core, core_build, options, symbols, coverage, no_segment, yes } = &cli.cmd {
         if cli.project.is_some() {
             bail!("dj init takes the folder to create as its argument, not -C");
         }
-        let args = InitArgs { dir: dir.clone(), name: name.clone(), rom: rom.clone(), core: core.clone(), core_build: core_build.clone(), options: options.clone(), symbols: symbols.clone(), no_segment: *no_segment, yes: *yes };
+        let args = InitArgs { dir: dir.clone(), name: name.clone(), rom: rom.clone(), core: core.clone(), core_build: core_build.clone(), options: options.clone(), symbols: symbols.clone(), coverage: *coverage, no_segment: *no_segment, yes: *yes };
         return exit_with(init(args)?);
     }
     let dir = project_dir(cli.project.as_deref())?;
@@ -80,7 +80,7 @@ fn real_main() -> Result<()> {
     // not the command (docs/cli.md). The parity commands that run no core don't need one.
     let batch = matches!(
         &cli.cmd,
-        Cmd::Check { .. } | Cmd::Clean { .. } | Cmd::Cache { cmd: CacheCmd::Fill { .. } } | Cmd::Parity { cmd: ParityCmd::Check { .. } | ParityCmd::Rerun { .. } | ParityCmd::Explain { .. } }
+        Cmd::Check { .. } | Cmd::Verify { .. } | Cmd::Cache { cmd: CacheCmd::Fill { .. } } | Cmd::Parity { cmd: ParityCmd::Check { .. } | ParityCmd::Rerun { .. } | ParityCmd::Explain { .. } }
     );
     if batch {
         if let Some(code) = dj_core::isolate::supervise(&dir)? {
@@ -103,7 +103,7 @@ fn real_main() -> Result<()> {
         Cmd::ExportTas { segment, out, through, author, strict, rom } => export_tas(&dir, &segment, &out, through, author.as_deref(), strict, &rom.local()),
         Cmd::Check { core, pick, no_db, from_power_on, screenshots, shot, strict, junit } => exit_with(check(&dir, &core.local(no_db), pick.into(), from_power_on, screenshots.as_deref(), shot, strict, junit.as_deref())?),
         Cmd::Annotations { rom } => exit_with(annotations(&dir, &rom.local())?),
-        Cmd::Clean { core, segment, children, accept, force } => exit_with(clean(&dir, &core.local(false), segment, children, accept, force)?),
+        Cmd::Verify { core, segment, children, accept, force } => exit_with(verify(&dir, &core.local(false), segment, children, accept, force)?),
         Cmd::Parity { cmd } => exit_with(match cmd {
             ParityCmd::Check { core, pick, compare, again, dirty, json, events, junit } => parity_cmd::check(&dir, &core.local(false), parity_cmd::CheckArgs { pick: pick.into(), compare, again, dirty, json, events, junit })?,
             ParityCmd::Report { rom, compare, limit, json } => parity_cmd::report(&dir, &rom.local(), compare.as_deref(), limit, json)?,
@@ -126,6 +126,7 @@ fn real_main() -> Result<()> {
         Cmd::Worker => mcp::worker::run(dir.clone()),
         Cmd::Repin { core } => exit_with(repin(&dir, &core.local(false))?),
         Cmd::Upgrade => upgrade(&dir),
+        Cmd::Coverage { cmd } => coverage_cmd(&dir, cmd),
         Cmd::Controls { core } => controls(&dir, &core.local(true)),
         Cmd::Mcp { allow } => mcp::serve(dir.clone(), mcp::tools::Options { allow }),
         Cmd::Cache { cmd: CacheCmd::Stats } => cache_stats(&dir),

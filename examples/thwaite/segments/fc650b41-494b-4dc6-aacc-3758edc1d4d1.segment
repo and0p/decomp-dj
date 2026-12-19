@@ -3,9 +3,6 @@ id: fc650b41-494b-4dc6-aacc-3758edc1d4d1
 parent: 6c8def1e-b392-451f-ad90-3c701be961ca
 title: Defend through Sunday; lose the left silo and a house at 5 AM
 frames: 13031
-start-hash: 9e3bcaeec25c47d872140e0eabc37691
-end-hash: 6ddc46cfcf2c4cfc3687209f6b7f6808
-start-frame: 820
 ---
 0 P1 JOYPAD RIGHT 1
 0 P1 JOYPAD UP 1

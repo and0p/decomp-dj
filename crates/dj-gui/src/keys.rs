@@ -21,10 +21,13 @@ pub enum Action {
     PlayPause,
     StepForward,
     StepBack,
+    Slower,
+    Faster,
     GoToStart,
     GoToEnd,
     AddEvent,
     AddWrite,
+    TrimToPlayhead,
     Rename,
     Save,
     Undo,
@@ -49,16 +52,16 @@ pub enum When {
     NotRecording,
     /// Only while recording.
     Recording,
-    /// Not recording, or recording in real time (frame by frame, the commit key steps).
-    NotFrameByFrame,
 }
 
 impl Action {
     /// In the order the Shortcuts page lists them.
-    pub const ALL: [Action; 20] = [
+    pub const ALL: [Action; 23] = [
         Action::PlayPause,
         Action::StepForward,
         Action::StepBack,
+        Action::Slower,
+        Action::Faster,
         Action::GoToStart,
         Action::GoToEnd,
         Action::Save,
@@ -70,6 +73,7 @@ impl Action {
         Action::SelectAll,
         Action::AddEvent,
         Action::AddWrite,
+        Action::TrimToPlayhead,
         Action::Rename,
         Action::DeletePresses,
         Action::ClearSelection,
@@ -84,10 +88,13 @@ impl Action {
             Action::PlayPause => "play_pause",
             Action::StepForward => "step_forward",
             Action::StepBack => "step_back",
+            Action::Slower => "slower",
+            Action::Faster => "faster",
             Action::GoToStart => "go_to_start",
             Action::GoToEnd => "go_to_end",
             Action::AddEvent => "add_event",
             Action::AddWrite => "add_write",
+            Action::TrimToPlayhead => "trim_to_playhead",
             Action::Rename => "rename",
             Action::Save => "save",
             Action::Undo => "undo",
@@ -114,10 +121,13 @@ impl Action {
             Action::PlayPause => t::KEY_PLAY_PAUSE,
             Action::StepForward => t::KEY_STEP_FORWARD,
             Action::StepBack => t::KEY_STEP_BACK,
+            Action::Slower => t::KEY_SLOWER,
+            Action::Faster => t::KEY_FASTER,
             Action::GoToStart => t::KEY_GO_TO_START,
             Action::GoToEnd => t::KEY_GO_TO_END,
             Action::AddEvent => t::KEY_ADD_EVENT,
             Action::AddWrite => t::KEY_ADD_WRITE,
+            Action::TrimToPlayhead => t::KEY_TRIM_TO_PLAYHEAD,
             Action::Rename => t::KEY_RENAME,
             Action::Save => t::KEY_SAVE,
             Action::Undo => t::KEY_UNDO,
@@ -137,8 +147,10 @@ impl Action {
     pub fn when(self) -> When {
         match self {
             Action::Save | Action::Undo | Action::Redo | Action::Cut | Action::Copy | Action::Paste | Action::SelectAll => When::Always,
+            // Playing, stepping (which writes nothing) and the speed go on while recording:
+            // after a rewind, the next move is one of them.
+            Action::PlayPause | Action::StepForward | Action::StepBack | Action::Slower | Action::Faster => When::Always,
             Action::StopRecording => When::Recording,
-            Action::PlayPause => When::NotFrameByFrame,
             _ => When::NotRecording,
         }
     }
@@ -162,10 +174,14 @@ impl Action {
             Action::PlayPause => vec![k(none, Key::Space)],
             Action::StepForward => vec![k(none, Key::ArrowRight)],
             Action::StepBack => vec![k(none, Key::ArrowLeft)],
+            // The transport's − and +. Plus is where a layout has it unshifted.
+            Action::Slower => vec![k(none, Key::Minus)],
+            Action::Faster => vec![k(none, Key::Equals), k(none, Key::Plus)],
             Action::GoToStart => vec![k(none, Key::Home)],
             Action::GoToEnd => vec![k(none, Key::End)],
             Action::AddEvent => vec![k(none, Key::E)],
             Action::AddWrite => vec![],
+            Action::TrimToPlayhead => vec![],
             Action::Rename => vec![k(none, Key::Enter), k(none, Key::F2)],
             Action::Save => vec![k(cmd, Key::S)],
             Action::Undo => vec![k(cmd, Key::Z)],
@@ -230,7 +246,7 @@ pub fn parse_shortcut(text: &str) -> Option<KeyboardShortcut> {
 pub struct Keymap {
     /// Control to key: a joypad button id, or a stick direction (`STICKS`).
     pub buttons: BTreeMap<u32, Key>,
-    /// Frame by frame: commits the held buttons and steps on.
+    /// Recording: writes the held buttons to the next frame and steps to it.
     pub commit: Option<Key>,
     /// Recording: steps back a frame.
     pub rewind: Option<Key>,
@@ -239,12 +255,12 @@ pub struct Keymap {
 }
 
 impl Default for Keymap {
-    /// WASD for the d-pad, J = B, K = A, U = Select, I = Start; Space commits and
+    /// WASD for the d-pad, J = B, K = A, U = Select, I = Start; Enter commits and
     /// Backspace rewinds; each action's own shortcuts. (Per-console defaults are on the
     /// roadmap.)
     fn default() -> Self {
         let buttons = [(4, Key::W), (5, Key::S), (6, Key::A), (7, Key::D), (0, Key::J), (8, Key::K), (2, Key::U), (3, Key::I)].into_iter().collect();
-        Keymap { buttons, commit: Some(Key::Space), rewind: Some(Key::Backspace), shortcuts: default_shortcuts() }
+        Keymap { buttons, commit: Some(Key::Enter), rewind: Some(Key::Backspace), shortcuts: default_shortcuts() }
     }
 }
 
@@ -277,7 +293,15 @@ impl Keymap {
                 shortcuts.insert(a, list.iter().filter_map(|s| parse_shortcut(s)).collect());
             }
         }
-        Keymap { buttons, commit: key(&k.commit, d.commit), rewind: key(&k.rewind, d.rewind), shortcuts }
+        let rewind = key(&k.rewind, d.rewind);
+        let mut commit = key(&k.commit, d.commit);
+        // Commit once shared Play / pause's key, an option choosing which of the two it was.
+        // Both are live while recording now, so a commit read on that key (a file from
+        // then) takes dj's own, if no other game key has it.
+        if commit.is_some_and(|c| plain_key(&shortcuts, Action::PlayPause, c)) {
+            commit = d.commit.filter(|c| rewind != Some(*c) && !buttons.values().any(|b| b == c) && !plain_key(&shortcuts, Action::PlayPause, *c));
+        }
+        Keymap { buttons, commit, rewind, shortcuts }
     }
 
     /// `[keyboard]`: every button key, and the shortcuts that aren't dj's own.
@@ -316,18 +340,16 @@ impl Keymap {
         self.buttons.keys().filter_map(|b| direction_of(control_key(*b, 0))).map(|(a, _)| (a.index, a.id)).collect()
     }
 
-    /// True when `k` plays the game while recording in `mode`: a button's key, rewind, and
-    /// commit frame by frame (in real time the commit key plays and pauses instead).
-    pub fn plays(&self, k: Key, mode: Mode) -> bool {
-        self.buttons.values().any(|b| *b == k) || self.rewind == Some(k) || (mode.frame_by_frame && self.commit == Some(k))
+    /// True when `k` plays the game while recording: a button's key, commit or rewind.
+    pub fn plays(&self, k: Key) -> bool {
+        self.buttons.values().any(|b| *b == k) || self.rewind == Some(k) || self.commit == Some(k)
     }
 
-    /// The keys that play and pause while recording in real time: the commit key and Play /
-    /// pause's own keys without Ctrl/Cmd or Alt, unless they play the game. Holding one plays
+    /// The keys that play and pause while recording: Play / pause's own without Ctrl/Cmd or
+    /// Alt, unless they play the game. Holding one plays until it is let go
     /// (`App::record_keys`).
     pub fn play_keys(&self) -> Vec<Key> {
-        let real_time = Mode { recording: true, frame_by_frame: false };
-        let mut keys: Vec<Key> = self.shortcuts.get(&Action::PlayPause).into_iter().flatten().filter(|s| is_plain(s)).map(|s| s.logical_key).chain(self.commit).filter(|k| !self.plays(*k, real_time)).collect();
+        let mut keys: Vec<Key> = self.shortcuts.get(&Action::PlayPause).into_iter().flatten().filter(|s| is_plain(s)).map(|s| s.logical_key).filter(|k| !self.plays(*k)).collect();
         keys.dedup();
         keys
     }
@@ -348,10 +370,13 @@ impl Keymap {
     /// A shortcut of an action live while recording that recording takes for the game
     /// instead (a key without Ctrl/Cmd or Alt that plays an input).
     pub fn shadowed(&self, a: Action, s: &KeyboardShortcut) -> bool {
-        // Play / pause is live only in real time; the others frame by frame too.
-        let mode = Mode { recording: true, frame_by_frame: a.when() != When::NotFrameByFrame };
-        a.when() != When::NotRecording && is_plain(s) && self.plays(s.logical_key, mode)
+        a.when() != When::NotRecording && is_plain(s) && self.plays(s.logical_key)
     }
+}
+
+/// Whether `a` has a shortcut on `k` without Ctrl/Cmd or Alt.
+fn plain_key(shortcuts: &BTreeMap<Action, Vec<KeyboardShortcut>>, a: Action, k: Key) -> bool {
+    shortcuts.get(&a).is_some_and(|l| l.iter().any(|s| is_plain(s) && s.logical_key == k))
 }
 
 /// Without Ctrl/Cmd or Alt: a key recording can take for the game.
@@ -363,7 +388,6 @@ fn is_plain(s: &KeyboardShortcut) -> bool {
 #[derive(Clone, Copy, Debug)]
 pub struct Mode {
     pub recording: bool,
-    pub frame_by_frame: bool,
 }
 
 impl Mode {
@@ -372,7 +396,6 @@ impl Mode {
             When::Always => true,
             When::NotRecording => !self.recording,
             When::Recording => self.recording,
-            When::NotFrameByFrame => !self.recording || !self.frame_by_frame,
         }
     }
 }
@@ -386,12 +409,8 @@ pub fn pressed(i: &mut egui::InputState, map: &Keymap, mode: Mode, available: im
     let mut tries: Vec<(Action, KeyboardShortcut)> = live
         .iter()
         .flat_map(|a| map.shortcuts.get(a).into_iter().flatten().map(move |s| (*a, *s)))
-        .filter(|(_, s)| !(mode.recording && is_plain(s) && map.plays(s.logical_key, mode)))
+        .filter(|(_, s)| !(mode.recording && is_plain(s) && map.plays(s.logical_key)))
         .collect();
-    // Recording in real time, the commit key plays and pauses too.
-    if mode.recording && !mode.frame_by_frame && live.contains(&Action::PlayPause) {
-        tries.extend(map.play_keys().into_iter().map(|k| (Action::PlayPause, KeyboardShortcut::new(Modifiers::NONE, k))));
-    }
     let weight = |m: Modifiers| m.command as u8 + m.alt as u8 + m.shift as u8;
     tries.sort_by_key(|(_, s)| std::cmp::Reverse(weight(s.modifiers)));
     let mut out = BTreeSet::new();
@@ -482,6 +501,11 @@ impl KeymapEditor {
                     for list in d.shortcuts.values_mut() {
                         list.retain(|x| *x != s);
                     }
+                    // Play / pause and Commit are both live while recording: one key can't
+                    // be both, so it leaves Commit.
+                    if a == Action::PlayPause && is_plain(&s) && d.commit == Some(s.logical_key) {
+                        d.commit = None;
+                    }
                 }
                 let list = d.shortcuts.entry(a).or_default();
                 match new {
@@ -502,6 +526,12 @@ impl KeymapEditor {
                     }
                     if d.rewind == Some(k) {
                         d.rewind = None;
+                    }
+                    // ... and Play / pause's key given to Commit leaves Play / pause.
+                    if slot == Slot::Commit {
+                        if let Some(list) = d.shortcuts.get_mut(&Action::PlayPause) {
+                            list.retain(|s| !(is_plain(s) && s.logical_key == k));
+                        }
                     }
                 }
                 match (slot, key) {
@@ -556,8 +586,8 @@ impl KeymapEditor {
             ui.label(egui::RichText::new(t::KEYS_FOR_THE_CONTROLLER_BEING).weak());
             ui.add_space(4.0);
             let mut slots = game_slots(self, controls, port);
-            slots.push((t::COMMIT_FRAME_BY_FRAME.into(), Slot::Commit));
-            slots.push((t::REWIND_FRAME_BY_FRAME.into(), Slot::Rewind));
+            slots.push((t::COMMIT_ONE_FRAME.into(), Slot::Commit));
+            slots.push((t::REWIND_ONE_FRAME.into(), Slot::Rewind));
             egui::Grid::new("key_map").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
                 for (label, slot) in slots {
                     ui.label(label);
@@ -657,7 +687,6 @@ pub fn shortcuts_ui(ui: &mut egui::Ui, ed: &mut KeymapEditor, query: &str) {
                 When::Always => t::KEY_WHEN_ALWAYS,
                 When::NotRecording => t::KEY_WHEN_NOT_RECORDING,
                 When::Recording => t::KEY_WHEN_RECORDING,
-                When::NotFrameByFrame => t::KEY_WHEN_NOT_FRAME_BY_FRAME,
             };
             ui.label(a.label()).on_hover_text(tip);
             ui.horizontal(|ui| {
@@ -778,6 +807,34 @@ mod tests {
         // A game key leaves the other game cells, not the shortcuts.
         ed.assign(Slot::Commit, Some((Key::E, Modifiers::SHIFT)));
         assert_eq!((ed.key(Slot::Button(9)), ed.draft.commit), (None, Some(Key::E)));
+        assert_eq!(ed.draft.shortcuts[&Action::Undo], vec![sc(Modifiers::NONE, Key::E)]);
+    }
+
+    /// Play / pause and Commit are both live while recording, so they never share a key.
+    #[test]
+    fn commit_and_play_pause_keep_apart() {
+        // Whichever is given the key last has it.
+        let mut ed = KeymapEditor::new(&Keymap::default());
+        ed.assign(Slot::Commit, Some((Key::Space, Modifiers::NONE)));
+        assert_eq!((ed.draft.commit, ed.draft.shortcuts[&Action::PlayPause].clone()), (Some(Key::Space), vec![]));
+        ed.assign(Slot::Shortcut(Action::PlayPause, 0), Some((Key::Space, Modifiers::NONE)));
+        assert_eq!((ed.draft.commit, ed.draft.shortcuts[&Action::PlayPause].clone()), (None, vec![sc(Modifiers::NONE, Key::Space)]));
+        // With Ctrl/Cmd it is another key: recording never takes those.
+        ed.assign(Slot::Commit, Some((Key::P, Modifiers::NONE)));
+        ed.assign(Slot::Shortcut(Action::PlayPause, 1), Some((Key::P, Modifiers::COMMAND)));
+        assert_eq!(ed.draft.commit, Some(Key::P));
+        // A file from when Commit was Play / pause's key (Space for both): Commit takes dj's
+        // own, unless a button has that one.
+        let old = KeyboardLocal { commit: Some("Space".into()), rewind: Some("Backspace".into()), ..Default::default() };
+        assert_eq!(Keymap::from_local(Some(&old)).commit, Some(Key::Enter));
+        let taken = KeyboardLocal { buttons: [("START".to_string(), "Enter".to_string())].into_iter().collect(), ..old.clone() };
+        assert_eq!(Keymap::from_local(Some(&taken)).commit, None);
+        // Play / pause on dj's commit key too: no key, rather than one that does both.
+        let both = KeyboardLocal { commit: Some("Enter".into()), shortcuts: [("play_pause".to_string(), vec!["Enter".to_string()])].into_iter().collect(), ..old.clone() };
+        assert_eq!(Keymap::from_local(Some(&both)).commit, None);
+        // Play / pause moved off it: Space is Commit's, as written.
+        let moved = KeyboardLocal { shortcuts: [("play_pause".to_string(), vec!["P".to_string()])].into_iter().collect(), ..old };
+        assert_eq!(Keymap::from_local(Some(&moved)).commit, Some(Key::Space));
     }
 
     fn press(key: Key, modifiers: Modifiers) -> egui::RawInput {
@@ -802,29 +859,40 @@ mod tests {
     #[test]
     fn the_right_action_fires() {
         let map = Keymap::default();
-        let normal = Mode { recording: false, frame_by_frame: false };
-        let rec = Mode { recording: true, frame_by_frame: false };
-        let fbf = Mode { recording: true, frame_by_frame: true };
+        let normal = Mode { recording: false };
+        let rec = Mode { recording: true };
         assert_eq!(fired(press(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT), &map, normal), [Action::Redo].into());
         assert_eq!(fired(press(Key::Z, Modifiers::COMMAND), &map, normal), [Action::Undo].into());
         assert_eq!(fired(press(Key::E, Modifiers::NONE), &map, normal), [Action::AddEvent].into());
-        // Recording: E is off, Escape stops, Space plays in real time but commits frame by frame.
+        // Recording: E is off and Escape stops.
         assert_eq!(fired(press(Key::E, Modifiers::NONE), &map, rec), [].into());
         assert_eq!(fired(press(Key::Escape, Modifiers::NONE), &map, rec), [Action::StopRecording].into());
         assert_eq!(fired(press(Key::Escape, Modifiers::NONE), &map, normal), [Action::ClearSelection].into());
+        // Space plays and pauses, recording or not. A key that plays a button is the game's.
         assert_eq!(fired(press(Key::Space, Modifiers::NONE), &map, normal), [Action::PlayPause].into());
-        assert_eq!(fired(press(Key::Space, Modifiers::NONE), &map, fbf), [].into());
-        // Recording in real time, Space plays and pauses: the commit key is only the game's
-        // frame by frame. A key that plays a button is the game's.
         assert_eq!(fired(press(Key::Space, Modifiers::NONE), &map, rec), [Action::PlayPause].into());
+        assert_eq!(map.play_keys(), vec![Key::Space]);
         let mut space_jumps = map.clone();
         space_jumps.buttons.insert(0, Key::Space);
         assert_eq!(fired(press(Key::Space, Modifiers::NONE), &space_jumps, rec), [].into());
-        // Another commit key plays and pauses in real time too.
-        let mut enter_commits = map.clone();
-        enter_commits.commit = Some(Key::Enter);
-        assert_eq!(fired(press(Key::Enter, Modifiers::NONE), &enter_commits, rec), [Action::PlayPause].into());
-        assert_eq!(fired(press(Key::Enter, Modifiers::NONE), &enter_commits, fbf), [].into());
+        assert_eq!(space_jumps.play_keys(), vec![]);
+        // The commit key is the game's while recording (`App::record_keys` reads it held),
+        // and what it does otherwise when it isn't: Enter renames.
+        assert_eq!(fired(press(Key::Enter, Modifiers::NONE), &map, rec), [].into());
+        assert_eq!(fired(press(Key::Enter, Modifiers::NONE), &map, normal), [Action::Rename].into());
+        // Stepping and the speed go on while recording, unless their key plays the game.
+        assert_eq!(fired(press(Key::ArrowRight, Modifiers::NONE), &map, rec), [Action::StepForward].into());
+        assert_eq!(fired(press(Key::ArrowLeft, Modifiers::NONE), &map, rec), [Action::StepBack].into());
+        assert_eq!(fired(press(Key::Minus, Modifiers::NONE), &map, rec), [Action::Slower].into());
+        assert_eq!(fired(press(Key::Equals, Modifiers::NONE), &map, rec), [Action::Faster].into());
+        assert_eq!(fired(press(Key::Plus, Modifiers::SHIFT), &map, normal), [Action::Faster].into());
+        let mut arrows_play = map.clone();
+        arrows_play.buttons.insert(7, Key::ArrowRight);
+        assert_eq!(fired(press(Key::ArrowRight, Modifiers::NONE), &arrows_play, rec), [].into());
+        assert_eq!(fired(press(Key::ArrowRight, Modifiers::NONE), &arrows_play, normal), [Action::StepForward].into());
+        assert!(arrows_play.shadowed(Action::StepForward, &sc(Modifiers::NONE, Key::ArrowRight)));
+        // Home, End and the rest stay off: they have nothing to do in a take.
+        assert_eq!(fired(press(Key::Home, Modifiers::NONE), &map, rec), [].into());
         // A held key's repeats (egui marks a press of a key already down as one): stepping
         // repeats, play/pause doesn't.
         let held = |key| {
@@ -852,7 +920,7 @@ mod tests {
         let mut after = BTreeSet::new();
         frame(&ctx, press(Key::Space, Modifiers::NONE), |ui| {
             ed.capture(ui.ctx());
-            after = ui.ctx().input_mut(|i| pressed(i, &Keymap::default(), Mode { recording: false, frame_by_frame: false }, |_| true));
+            after = ui.ctx().input_mut(|i| pressed(i, &Keymap::default(), Mode { recording: false }, |_| true));
         });
         // Space went to the cell, not to play/pause, and left Play/pause.
         assert!(after.is_empty());
@@ -862,6 +930,6 @@ mod tests {
         // Escape stops waiting and binds nothing.
         ed.waiting = Some(Slot::Commit);
         frame(&ctx, press(Key::Escape, Modifiers::NONE), |ui| ed.capture(ui.ctx()));
-        assert_eq!((ed.waiting, ed.draft.commit), (None, Some(Key::Space)));
+        assert_eq!((ed.waiting, ed.draft.commit), (None, Some(Key::Enter)));
     }
 }

@@ -98,6 +98,9 @@ impl App {
                 if ui.add_enabled(has, egui::Button::new(t::SPLIT_AT_PLAYHEAD)).on_hover_text(t::SPLIT_AT_PLAYHEAD_TIP).clicked() {
                     self.split_here(false);
                 }
+                if ui.add_enabled(self.can_trim(), egui::Button::new(t::TRIM_TO_PLAYHEAD).shortcut_text(sc(Action::TrimToPlayhead))).on_hover_text(t::TRIM_TO_PLAYHEAD_TIP).on_disabled_hover_text(if has { t::TRIM_NOTHING_TIP } else { t::NO_SEGMENT_SELECTED }).clicked() {
+                    self.trim_here();
+                }
                 ui.separator();
                 if ui.add_enabled(has, egui::Button::new(t::ADD_EVENT_AT_PLAYHEAD).shortcut_text(self.rec.keymap.shortcut_text(ui.ctx(), Action::AddEvent))).clicked() {
                     self.add_event_here();
@@ -148,8 +151,8 @@ impl App {
                 let db_on = self.session.as_ref().is_some_and(|s| s.cache.is_some());
                 let idle = self.hydrating.is_none();
                 if ui
-                    .add_enabled(db_on && idle, egui::Button::new(t::CLEAN_ALL_SEGMENTS))
-                    .on_hover_text(t::CLEAN_ALL_SEGMENTS_TIP)
+                    .add_enabled(db_on && idle, egui::Button::new(t::VERIFY_ALL_SEGMENTS))
+                    .on_hover_text(t::VERIFY_ALL_SEGMENTS_TIP)
                     .on_disabled_hover_text(t::NEEDS_THE_LOCAL_DATABASE_TIP)
                     .clicked()
                 {
@@ -166,6 +169,10 @@ impl App {
                 let mut use_db = self.col.as_ref().and_then(|c| c.settings().ok()).and_then(|l| l.database).unwrap_or(true);
                 if ui.add_enabled(self.col.is_some() && idle, egui::Checkbox::new(&mut use_db, t::USE_THE_LOCAL_DATABASE)).keep_open().on_hover_text(t::USE_THE_LOCAL_DATABASE_TIP).changed() {
                     self.set_database(use_db);
+                }
+                let mut coverage = self.col.as_ref().is_some_and(|c| c.coverage_on());
+                if ui.add_enabled(self.col.is_some() && idle, egui::Checkbox::new(&mut coverage, t::TRACK_CODE_COVERAGE)).keep_open().on_hover_text(t::TRACK_CODE_COVERAGE_TIP).changed() {
+                    self.set_project_coverage(coverage);
                 }
                 ui.separator();
                 let has_col = self.col.is_some();
@@ -205,6 +212,12 @@ impl App {
                     self.seek(end);
                     self.roll.follow_to(end);
                 }
+                if ui.add_enabled(self.play.speed > 0, egui::Button::new(t::KEY_SLOWER).shortcut_text(self.rec.keymap.shortcut_text(ui.ctx(), Action::Slower))).clicked() {
+                    self.change_speed(false);
+                }
+                if ui.add_enabled(self.play.speed + 1 < crate::SPEEDS.len(), egui::Button::new(t::KEY_FASTER).shortcut_text(self.rec.keymap.shortcut_text(ui.ctx(), Action::Faster))).clicked() {
+                    self.change_speed(true);
+                }
                 ui.separator();
                 if ui.add_enabled(has, egui::Button::new(t::EXPORT_SAVE_RAM_MENU)).on_hover_text(t::EXPORT_SAVE_RAM_TIP).clicked() {
                     self.export_save_ram();
@@ -213,9 +226,18 @@ impl App {
                     self.new_root_from_save();
                 }
                 ui.separator();
-                let mut light = self.play.light;
-                if ui.add_enabled(self.col.is_some(), egui::Checkbox::new(&mut light, t::LIGHT_PLAYBACK)).keep_open().on_hover_text(t::LIGHT_PLAYBACK_TIP).changed() {
-                    self.set_light_playback(light);
+                let mut stores = self.play.stores;
+                // Greyed out and unticked in a project that tracks no coverage (no
+                // coverage.toml): there is none to gather, and the tip says where that is set.
+                let project_coverage = self.col.as_ref().is_some_and(|c| c.coverage_on());
+                let mut shown = stores.coverage && project_coverage;
+                let coverage = ui.add_enabled(project_coverage, egui::Checkbox::new(&mut shown, t::TRACK_COVERAGE)).keep_open().on_hover_text(t::TRACK_COVERAGE_TIP).on_disabled_hover_text(t::NO_COVERAGE_IN_THIS_PROJECT).changed();
+                if coverage {
+                    stores.coverage = shown;
+                }
+                let snapshots = ui.add_enabled(self.col.is_some(), egui::Checkbox::new(&mut stores.snapshots, t::STORE_SNAPSHOTS)).keep_open().on_hover_text(t::STORE_SNAPSHOTS_TIP).changed();
+                if coverage || snapshots {
+                    self.set_stores(stores);
                 }
                 // Clicking the submenu's own button leaves the menu open, as egui does by default.
                 ui.menu_button(format!("Snapshot memory: {} MB", self.max_memory_mb), |ui| {
@@ -252,7 +274,7 @@ impl App {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
-        let mode = keys::Mode { recording: self.rec.recording, frame_by_frame: self.rec.cfg.frame_by_frame };
+        let mode = keys::Mode { recording: self.rec.recording };
         // The roll's keys only with presses selected, so Escape and Delete are free otherwise.
         let has_sel = !self.roll.selected_notes().is_empty();
         let fired = ctx.input_mut(|i| keys::pressed(i, &self.rec.keymap, mode, |a| !a.is_roll() || has_sel));
@@ -294,6 +316,9 @@ impl App {
         if on(Action::AddWrite) && self.pb.is_some() {
             self.add_write_here();
         }
+        if on(Action::TrimToPlayhead) && self.can_trim() {
+            self.trim_here();
+        }
         if on(Action::PlayPause) {
             self.toggle_play();
         }
@@ -302,6 +327,12 @@ impl App {
         }
         if on(Action::StepBack) {
             self.step_by(-1);
+        }
+        if on(Action::Slower) {
+            self.change_speed(false);
+        }
+        if on(Action::Faster) {
+            self.change_speed(true);
         }
         if on(Action::GoToStart) {
             self.playing = false;

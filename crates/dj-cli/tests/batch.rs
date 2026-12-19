@@ -1,4 +1,4 @@
-//! Batch commands (`dj clean`, `dj check`) play in a child dj under a supervisor
+//! Batch commands (`dj verify`, `dj check`) play in a child dj under a supervisor
 //! (.agents/_archive/ISOLATION_PLAN.md, step 3): a core that crashes or hangs in one segment costs
 //! that segment and the ones below it, and the command goes on with the rest.
 
@@ -20,6 +20,15 @@ const HANG: &str = "40000000-0000-0000-0000-000000000000";
 
 fn segment(dir: &Path, id: &str, parent: &str, title: &str, frames: u64, lines: &str) {
     std::fs::write(dir.join(format!("segments/{id}.segment")), format!("dj-segment 1\nid: {id}\nparent: {parent}\ntitle: {title}\nframes: {frames}\n---\n{lines}")).unwrap();
+}
+
+/// The end hash segments.lock holds for segment `id`, if it has one recorded. (A segment's
+/// file never holds it.)
+fn recorded_end(dir: &Path, id: &str) -> Option<String> {
+    let seg = std::fs::read_to_string(dir.join(format!("segments/{id}.segment"))).unwrap_or_default();
+    assert!(!seg.contains("end-hash") && !seg.contains("start-hash"), "hashes belong in segments.lock, not in {seg}");
+    let lock = std::fs::read_to_string(dir.join("segments.lock")).unwrap_or_default();
+    lock.lines().filter(|l| l.starts_with(id)).find_map(|l| l.split_whitespace().nth(4).filter(|h| *h != "-").map(String::from))
 }
 
 fn dj(dir: &Path, args: &[&str]) -> (i32, String, String) {
@@ -48,7 +57,7 @@ fn a_segment_that_crashes_or_hangs_the_core_is_left_out() {
     std::fs::write(dir.join("rom.bin"), b"rom").unwrap();
     std::fs::write(
         dir.join("config.toml"),
-        format!("format = 1\nname = \"t\"\n[rom]\nsha256 = \"\"\npath = \"rom.bin\"\n[core]\nname = \"testcore\"\nbuild = \"1\"\npath = \"{}\"\n[hash]\nregions = [\"RAM\"]\n", core.display().to_string().replace('\\', "/")),
+        format!("format = 2\nname = \"t\"\n[rom]\nsha256 = \"\"\npath = \"rom.bin\"\n[core]\nname = \"testcore\"\nbuild = \"1\"\npath = \"{}\"\n[hash]\nregions = [\"RAM\"]\n", core.display().to_string().replace('\\', "/")),
     )
     .unwrap();
     segment(&dir, ROOT, "none", "boot", 10, "");
@@ -58,6 +67,7 @@ fn a_segment_that_crashes_or_hangs_the_core_is_left_out() {
     segment(&dir, HANG, ROOT, "hangs", 10, "4 P1 JOYPAD START 1\n");
 
     let started = std::time::Instant::now();
+    // `clean` is the earlier name of `verify`, and still works.
     let (code, out, err) = dj(&dir, &["clean"]);
     assert_eq!(code, 1, "stdout:\n{out}\nstderr:\n{err}");
     assert!(err.contains("crashed  20000000 crashes at frame 3: the core crashed"), "{err}");
@@ -67,8 +77,8 @@ fn a_segment_that_crashes_or_hangs_the_core_is_left_out() {
     assert!(started.elapsed() < std::time::Duration::from_secs(30), "{:?}", started.elapsed());
     // The rest were cleaned: their hashes are in their files; the left-out ones have none.
     let text = |id: &str| std::fs::read_to_string(dir.join(format!("segments/{id}.segment"))).unwrap();
-    assert!(text(ROOT).contains("end-hash") && text(FINE).contains("end-hash"));
-    assert!(!text(CRASH).contains("end-hash") && !text(BELOW).contains("end-hash") && !text(HANG).contains("end-hash"));
+    assert!(recorded_end(&dir, ROOT).is_some() && recorded_end(&dir, FINE).is_some());
+    assert!(recorded_end(&dir, CRASH).is_none() && recorded_end(&dir, BELOW).is_none() && recorded_end(&dir, HANG).is_none());
 
     // dj check: the same, reporting the clean segments as ok.
     let (code, out, err) = dj(&dir, &["check"]);
@@ -98,11 +108,40 @@ fn upgrade_and_repin() {
     let (code, out, err) = dj(&dir, &["clean"]);
     assert_eq!(code, 0, "{out}{err}");
 
+    // Saving to a format 1 project brings it to format 2: the hashes the play reached are in
+    // segments.lock, not in the segment's file.
+    let cfg = std::fs::read_to_string(dir.join("config.toml")).unwrap();
+    assert!(cfg.starts_with("format = 2\n") && recorded_end(&dir, ROOT).is_some(), "{cfg}");
+
     let (code, out, _) = dj(&dir, &["upgrade"]);
     assert!(code == 0 && out.contains("0 of 1") || out.contains("1 of 1"), "{out}");
     let seg = std::fs::read_to_string(dir.join(format!("segments/{ROOT}.segment"))).unwrap();
     assert!(seg.starts_with("dj-segment 1\n"), "{seg}");
     assert!(std::fs::read_to_string(dir.join("config.toml")).unwrap().contains("dj = \""));
+
+    // A format 1 project with hashes in its segment's header, as an older dj left it:
+    // `dj upgrade` moves them to the lock as they are, and the segment's status is the same.
+    let end = recorded_end(&dir, ROOT).unwrap();
+    let start = std::fs::read_to_string(dir.join("segments.lock")).unwrap().lines().find(|l| l.starts_with(ROOT)).unwrap().split_whitespace().nth(3).unwrap().to_string();
+    std::fs::remove_file(dir.join("segments.lock")).unwrap();
+    std::fs::write(dir.join("config.toml"), config("testcore 1")).unwrap();
+    std::fs::write(dir.join(format!("segments/{ROOT}.segment")), format!("dj-segment 1\nid: {ROOT}\nparent: none\ntitle: boot\nframes: 10\nstart-frame: 0\nstart-hash: {start}\nend-hash: {end}\n---\n2 P1 JOYPAD B 1\n")).unwrap();
+    let (_, out, _) = dj(&dir, &["status"]);
+    assert!(out.contains("1 verified"), "{out}");
+    assert!(std::fs::read_to_string(dir.join(format!("segments/{ROOT}.segment"))).unwrap().contains("end-hash"), "status writes nothing");
+    let (code, out, err) = dj(&dir, &["upgrade"]);
+    assert!(code == 0 && out.contains("1 of 1") && out.contains("segments.lock"), "{out}{err}");
+    assert_eq!(recorded_end(&dir, ROOT), Some(end));
+    assert!(std::fs::read_to_string(dir.join("config.toml")).unwrap().starts_with("format = 2\n"));
+    let (_, out, _) = dj(&dir, &["status"]);
+    assert!(out.contains("1 verified"), "{out}");
+    // An input edited by hand: the line in the lock was recorded for other lines, so it no
+    // longer applies, and the segment needs play without anyone having removed a hash.
+    let seg = std::fs::read_to_string(dir.join(format!("segments/{ROOT}.segment"))).unwrap();
+    std::fs::write(dir.join(format!("segments/{ROOT}.segment")), seg.replace("2 P1 JOYPAD B 1", "3 P1 JOYPAD B 1")).unwrap();
+    let (_, out, _) = dj(&dir, &["status"]);
+    assert!(out.contains("0 verified, 1 need play") && out.contains("no end hash is recorded yet"), "{out}");
+    std::fs::write(dir.join(format!("segments/{ROOT}.segment")), seg).unwrap();
 
     // Another build recorded: warned about, then repinned to what the core reports.
     let cfg = std::fs::read_to_string(dir.join("config.toml")).unwrap().replace("build = \"testcore 1\"", "build = \"testcore 0\"");
@@ -113,9 +152,9 @@ fn upgrade_and_repin() {
     assert!(std::fs::read_to_string(dir.join("config.toml")).unwrap().contains("build = \"testcore 1\""));
 
     // A segment that no longer reproduces: nothing is recorded.
-    let seg = std::fs::read_to_string(dir.join(format!("segments/{ROOT}.segment"))).unwrap();
-    let broken = seg.lines().map(|l| if l.starts_with("end-hash:") { "end-hash: 00000000000000000000000000000000".to_string() } else { l.to_string() }).collect::<Vec<_>>().join("\n") + "\n";
-    std::fs::write(dir.join(format!("segments/{ROOT}.segment")), broken).unwrap();
+    let end = recorded_end(&dir, ROOT).unwrap();
+    let lock = std::fs::read_to_string(dir.join("segments.lock")).unwrap();
+    std::fs::write(dir.join("segments.lock"), lock.replace(&end, "00000000000000000000000000000000")).unwrap();
     std::fs::write(dir.join("config.toml"), cfg).unwrap();
     let (code, out, err) = dj(&dir, &["repin"]);
     assert_eq!(code, 1, "{out}{err}");
@@ -143,7 +182,7 @@ fn clean_check_and_the_queries() {
     std::fs::write(dir.join("rom.bin"), b"rom").unwrap();
     std::fs::write(
         dir.join("config.toml"),
-        format!("format = 1\nname = \"t\"\n[rom]\nsha256 = \"\"\npath = \"rom.bin\"\n[core]\nname = \"testcore\"\nbuild = \"testcore+dj\"\npath = \"{}\"\n[hash]\nregions = [\"RAM\"]\n", core.display().to_string().replace('\\', "/")),
+        format!("format = 2\nname = \"t\"\n[rom]\nsha256 = \"\"\npath = \"rom.bin\"\n[core]\nname = \"testcore\"\nbuild = \"testcore+dj\"\npath = \"{}\"\n[hash]\nregions = [\"RAM\"]\n", core.display().to_string().replace('\\', "/")),
     )
     .unwrap();
     segment(&dir, ROOT, "none", "boot", 10, "");
@@ -163,6 +202,8 @@ fn clean_check_and_the_queries() {
     };
     let (code, out, err) = bare(&["status"], &dir.join("segments"));
     assert!(code == 0 && out.contains("2 segments"), "{out}{err}");
+    // Nothing is recorded yet: the root has no end hash, and the one below it waits for it.
+    assert!(out.contains("0 verified, 2 need play") && out.contains("no end hash is recorded yet") && out.contains("a segment above it needs playing first"), "{out}");
     // Outside any project: in the system's temporary folder, since a project above this
     // repository's folder (a .dj made while trying dj init) would be found from `tmp`.
     let outside = std::env::temp_dir().join(format!("dj-batch-outside-{}", std::process::id()));
@@ -178,38 +219,77 @@ fn clean_check_and_the_queries() {
     let (code, out, err) = run(&["cache fill"]);
     assert_eq!(code, 0, "{out}{err}");
     assert!(out.contains("2 played"), "{out}");
-    assert!(!text(ROOT).contains("end-hash") && !text(FINE).contains("end-hash"));
+    assert!(recorded_end(&dir, ROOT).is_none() && recorded_end(&dir, FINE).is_none());
     // check compares, and writes nothing either: both segments are new, which
     // passes with a note, and fails with --strict.
     let (code, out, err) = run(&["check"]);
     assert_eq!(code, 0, "{out}{err}");
-    assert!(out.contains("new") && !text(ROOT).contains("end-hash"), "{out}");
+    assert!(out.contains("new") && recorded_end(&dir, ROOT).is_none(), "{out}");
     assert!(err.contains("2 segment(s) have no recorded hashes"), "{err}");
     let (code, _, err) = run(&["check", "--strict"]);
     assert!(code == 1 && err.contains("failed: 2 segment(s) have no recorded hashes"), "{err}");
     // One segment: it alone is reported, played from the stored state above it.
     let (code, out, err) = run(&["check", FINE]);
     assert_eq!(code, 0, "{out}{err}");
-    assert!(out.contains("30000000 fine") && !out.contains("10000000 boot") && !text(FINE).contains("end-hash"), "{out}");
+    assert!(out.contains("30000000 fine") && !out.contains("10000000 boot") && recorded_end(&dir, FINE).is_none(), "{out}");
     let (code, _, err) = run(&["check", "--children"]);
     assert_eq!(code, 2, "--children needs a segment or a tag: {err}");
     // A segment alone: the one below it is not touched. --children takes it too.
-    let (code, out, err) = run(&["clean", ROOT]);
+    let (code, out, err) = run(&["verify", ROOT]);
     assert_eq!(code, 0, "{out}{err}");
-    assert!(text(ROOT).contains("end-hash") && !text(FINE).contains("end-hash"), "{out}");
-    let (code, out, err) = run(&["clean", ROOT, "--children"]);
+    assert!(recorded_end(&dir, ROOT).is_some() && recorded_end(&dir, FINE).is_none(), "{out}");
+    let (code, out, err) = run(&["verify", ROOT, "--children"]);
     assert_eq!(code, 0, "{out}{err}");
-    assert!(text(FINE).contains("end-hash"), "{out}");
-    let (code, _, err) = run(&["clean", "--children"]);
+    assert!(recorded_end(&dir, FINE).is_some(), "{out}");
+    let (code, _, err) = run(&["verify", "--children"]);
     assert_eq!(code, 2, "--children needs a segment: {err}");
-    // Stored and clean: nothing plays, unless --force.
-    let (_, out, _) = run(&["clean"]);
+    // Verified: nothing plays, unless --force.
+    let (_, out, _) = run(&["verify"]);
     assert!(out.contains("0 frames"), "{out}");
-    let (_, out, _) = run(&["clean", "--force"]);
+    let (_, out, _) = run(&["status"]);
+    assert!(out.contains("2 verified, 0 need play (~), 0 changed (!)"), "{out}");
+    let (_, out, _) = run(&["verify", "--force"]);
     assert!(out.contains("20 frames"), "{out}");
     let (code, out, err) = run(&["check", "--from-power-on", "--no-db", "--strict"]);
     assert_eq!(code, 0, "{out}{err}");
     assert!(out.contains("ok") && !out.contains("new"), "{out}");
+
+    // With no coverage.toml the project tracks no coverage: none was gathered, and the
+    // commands that read it say how to turn it on.
+    let (code, out, err) = run(&["summary"]);
+    assert!(code != 0 && err.contains("dj coverage on"), "{out}{err}");
+    let (_, out, _) = run(&["coverage"]);
+    assert!(out.starts_with("off"), "{out}");
+    // `dj upgrade` leaves that as it is: only `dj coverage on` turns coverage on.
+    let (code, out, err) = run(&["upgrade"]);
+    assert!(code == 0 && !dir.join("coverage.toml").exists(), "{out}{err}");
+    let (code, out, err) = run(&["coverage", "on"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(dir.join("coverage.toml").is_file());
+    // What was stored without coverage needs playing again, once, and the status says why.
+    let (_, out, _) = run(&["status"]);
+    assert!(out.contains("0 verified, 2 need play") && out.contains("before the project tracked coverage"), "{out}");
+    let (_, out, _) = run(&["verify"]);
+    assert!(out.contains("20 frames"), "{out}");
+    let (_, out, _) = run(&["verify"]);
+    assert!(out.contains("0 frames"), "{out}");
+    let (_, out, _) = run(&["status"]);
+    assert!(out.contains("2 verified"), "{out}");
+
+    // An event or a screenshot line is a note on the play: the pass stored for the segment
+    // still stands, so it stays verified and nothing plays. An input line is another matter.
+    let before = text(FINE);
+    std::fs::write(dir.join(format!("segments/{FINE}.segment")), format!("{before}4 [EVENT] B is down\n6 [SCREENSHOT]\n")).unwrap();
+    let (_, out, _) = run(&["status"]);
+    assert!(out.contains("2 verified, 0 need play (~), 0 changed (!)"), "{out}");
+    let (_, out, _) = run(&["verify"]);
+    assert!(out.contains("0 frames"), "{out}");
+    std::fs::write(dir.join(format!("segments/{FINE}.segment")), format!("{before}4 P1 JOYPAD A 1\n")).unwrap();
+    let (_, out, _) = run(&["status"]);
+    assert!(out.contains("1 verified, 1 need play") && out.contains("no end hash is recorded yet"), "{out}");
+    std::fs::write(dir.join(format!("segments/{FINE}.segment")), before).unwrap();
+    let (_, out, _) = run(&["status"]);
+    assert!(out.contains("2 verified"), "{out}");
 
     // The summary says what was left out, and with --segments each segment's share.
     let (code, out, err) = run(&["summary", "--segments", "--json"]);
@@ -252,10 +332,11 @@ fn ci_commands() {
     std::fs::write(dir.join("rom.bin"), b"rom").unwrap();
     std::fs::write(
         dir.join("config.toml"),
-        format!("format = 1\nname = \"t\"\n[rom]\nsha256 = \"\"\npath = \"rom.bin\"\n[core]\nname = \"testcore\"\nbuild = \"1\"\npath = \"{}\"\n[hash]\nregions = [\"RAM\"]\n", core.display().to_string().replace('\\', "/")),
+        format!("format = 2\nname = \"t\"\n[rom]\nsha256 = \"\"\npath = \"rom.bin\"\n[core]\nname = \"testcore\"\nbuild = \"1\"\npath = \"{}\"\n[hash]\nregions = [\"RAM\"]\n", core.display().to_string().replace('\\', "/")),
     )
     .unwrap();
-    segment(&dir, ROOT, "none", "boot", 10, "");
+    // The root holds SELECT at its frame 3: harmless, until the last check below.
+    segment(&dir, ROOT, "none", "boot", 10, "3 P1 JOYPAD SELECT 1\n5 P1 JOYPAD SELECT 0\n");
     segment(&dir, FINE, ROOT, "fine", 10, "2 P1 JOYPAD B 1\n");
     // `dj <words> <dir> <more>`, with environment variables.
     let run = |words: &[&str], more: &[&str], env: &[(&str, &str)]| -> (i32, String, String) {
@@ -285,7 +366,7 @@ fn ci_commands() {
     let (code, _, _) = run(&["check"], &["--strict", "--junit", file.to_str().unwrap()], &[]);
     assert_eq!(code, 1);
     assert!(read(&file).contains(r#"tests="2" failures="2""#), "{}", read(&file));
-    let (code, out, err) = run(&["clean"], &[], &[]);
+    let (code, out, err) = run(&["verify"], &[], &[]);
     assert_eq!(code, 0, "{out}{err}");
     let (code, _, _) = run(&["check"], &["--strict", "--junit", file.to_str().unwrap()], &[]);
     assert_eq!(code, 0);
@@ -296,7 +377,7 @@ fn ci_commands() {
     let states = tmp.join("states");
     let (code, out, err) = run(&["cache", "export"], &[FINE, "--out", states.to_str().unwrap()], &[]);
     assert_eq!(code, 0, "{out}{err}");
-    let end = read(&dir.join(format!("segments/{ROOT}.segment"))).lines().find_map(|l| l.strip_prefix("end-hash: ").map(String::from)).unwrap();
+    let end = recorded_end(&dir, ROOT).unwrap();
     assert!(states.join(format!("{end}.state")).is_file(), "{out}");
     let (code, out, _) = run(&["cache", "export"], &[ROOT, "--out", tmp.join("none").to_str().unwrap()], &[]);
     assert!(code == 0 && out.contains("0 state(s)"), "{out}");
@@ -318,10 +399,6 @@ fn ci_commands() {
     // The seeded state is what the child starts from: the root is not played again. With
     // TESTCORE_CRASH_ON_SELECT the test core crashes while SELECT is held, which the root
     // does at its frame 3, so playing it again would end the command.
-    let seg = |id: &str| dir.join(format!("segments/{id}.segment"));
-    let root = read(&seg(ROOT));
-    let crashing = root.replace("---\n", "---\n3 P1 JOYPAD SELECT 1\n5 P1 JOYPAD SELECT 0\n");
-    std::fs::write(&seg(ROOT), &crashing).unwrap();
     let (code, out, err) = run(&["check"], &[FINE], &[("TESTCORE_CRASH_ON_SELECT", "1")]);
     assert_eq!(code, 0, "the child should start from the seeded state: {out}{err}");
     assert!(out.contains("ok") && out.contains("30000000 fine") && !out.contains("10000000"), "{out}");
@@ -329,7 +406,6 @@ fn ci_commands() {
     // (A crash in a checked chain is a failure, exit 1, not the end of dj.)
     let (code, out, _) = run(&["check"], &[FINE, "--from-power-on"], &[("TESTCORE_CRASH_ON_SELECT", "1")]);
     assert_eq!(code, 1, "{out}");
-    std::fs::write(&seg(ROOT), &root).unwrap();
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

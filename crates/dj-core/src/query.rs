@@ -36,12 +36,18 @@ pub struct ProjectQueries {
 }
 
 impl ProjectQueries {
+    /// Each segment's status (`Project::standing`), from the files and this database.
+    pub fn standings(&self) -> Result<std::collections::BTreeMap<String, crate::project::Standing>> {
+        let local = cache::local_passes(&self.conn, &self.col, &self.setup)?;
+        Ok(self.col.segments.keys().map(|id| (id.clone(), self.col.standing(id, Some(local.get(id).copied().unwrap_or(crate::project::LocalPass::Missing))))).collect())
+    }
+
     pub fn open(dir: &Path, rom: Option<&Path>) -> Result<ProjectQueries> {
         let col = Project::open(dir)?;
         let conn = cache::Cache::open_existing(&col)?;
         let setup: String = conn
             .query_row("SELECT setup FROM contents ORDER BY played_at DESC LIMIT 1", [], |r| r.get(0))
-            .context("the local database is empty; run `dj clean` first")?;
+            .context("the local database is empty; run `dj verify` first")?;
         let rom_path = match rom {
             Some(r) => Some(r.to_path_buf()),
             None => col.settings()?.rom,
@@ -77,6 +83,7 @@ impl ProjectQueries {
 
     /// The coverage report, worked out once per opened project.
     pub fn report(&mut self) -> Result<&Report> {
+        self.col.need_coverage()?;
         if self.report.is_none() {
             self.report = Some(coverage::build_report(&self.col, &self.conn, self.rom.as_deref(), Some(&self.setup))?);
         }
@@ -197,6 +204,7 @@ impl ProjectQueries {
 
     /// Segments that run `region` `start..=end`, best first.
     pub fn hits(&self, region: &str, start: u64, end: u64, limit: usize, cursor: usize) -> Result<Page<SegmentHit>> {
+        self.col.need_coverage()?;
         let hits = coverage::first_hits_in(&self.col, &self.conn, &self.setup, region, start, end)?;
         let keys = cache::current_keys(&self.conn, &self.col, &self.setup)?;
         let total = hits.len();
@@ -283,7 +291,7 @@ impl ProjectQueries {
         })
     }
 
-    /// Marks what annotations.toml calls data or unreachable as taken, so it isn't a gap.
+    /// Marks what coverage.toml calls data or unreachable as taken, so it isn't a gap.
     fn mark_annotated(&mut self, exec: &mut [bool]) -> Result<()> {
         let d = &self.report()?.detail;
         for (a, b) in d.data.iter().chain(&d.unreachable) {
@@ -325,7 +333,7 @@ impl ProjectQueries {
         rows.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(a.at.cmp(&b.at)));
         let total = rows.len();
         let how = if from_flags { String::new() } else { format!(" This core sets no operand flags, so the bytes each instruction occupies come from {} instruction lengths.", cpu.as_deref().unwrap_or("6502")) };
-        let note = format!("no symbol map: these are {region} byte ranges that no instruction that ran occupies, largest first, and they include any data annotations.toml doesn't mark.{how} For gaps by function, add a symbol map: {ADD_SYMBOLS}");
+        let note = format!("no symbol map: these are {region} byte ranges that no instruction that ran occupies, largest first, and they include any data coverage.toml doesn't mark.{how} For gaps by function, add a symbol map: {ADD_SYMBOLS}");
         Ok(Page::new(rows.into_iter().skip(cursor).take(limit).collect(), total, cursor).with_note(note))
     }
 
@@ -391,7 +399,7 @@ impl ProjectQueries {
             .iter()
             .find(|f| a.region == f.func.region && a.offset >= f.func.offset && a.offset < f.func.offset + f.func.size.max(1))
             .ok_or_else(|| match d.annotated_functions.iter().find(|f| a.region == f.region && a.offset >= f.offset && a.offset < f.offset + f.size.max(1)) {
-                Some(f) => anyhow!("{} is in {}, which annotations.toml marks wholly unreachable or data, so it isn't counted", a.text, f.name),
+                Some(f) => anyhow!("{} is in {}, which coverage.toml marks wholly unreachable or data, so it isn't counted", a.text, f.name),
                 None => anyhow!("{} is not inside a function the symbol maps describe", a.text),
             })?;
         let firsts = self.first_frames(&f.func.region, f.func.offset, f.func.offset + f.func.size)?;
@@ -735,11 +743,11 @@ pub struct Summary {
     pub functions: Ratio,
     pub by_play_alone: Ratio,
     pub unreachable_instructions: usize,
-    /// PRG bytes annotations.toml marks as data.
+    /// PRG bytes coverage.toml marks as data.
     pub data_bytes: usize,
-    /// Functions left out because annotations.toml marks all of them unreachable or data.
+    /// Functions left out because coverage.toml marks all of them unreachable or data.
     pub annotated_functions: usize,
-    /// Code that ran where annotations.toml says none can.
+    /// Code that ran where coverage.toml says none can.
     pub annotation_warnings: Vec<String>,
     pub executed_outside_symbols: usize,
     pub segments: usize,
@@ -862,7 +870,7 @@ mod tests {
         project_full(name, write_rom, prg_banks, None, None)
     }
 
-    /// `project`, with an annotations.toml and a CSV symbol map.
+    /// `project`, with a coverage.toml (its annotations) and a CSV symbol map.
     fn project_full(name: &str, write_rom: bool, prg_banks: u8, annotations: Option<&str>, symbols: Option<&str>) -> (std::path::PathBuf, ProjectQueries) {
         let dir = std::env::temp_dir().join(format!("dj-query-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -874,9 +882,7 @@ mod tests {
             let mut c = std::fs::OpenOptions::new().append(true).open(dir.join("config.toml")).unwrap();
             std::io::Write::write_all(&mut c, b"[[symbols]]\nfile = \"symbols.csv\"\nformat = \"csv\"\n").unwrap();
         }
-        if let Some(a) = annotations {
-            std::fs::write(dir.join("annotations.toml"), a).unwrap();
-        }
+        std::fs::write(dir.join("coverage.toml"), annotations.unwrap_or("")).unwrap();
         let id = "11111111-1111-1111-1111-111111111111";
         std::fs::write(dir.join("segments").join(format!("{id}.segment")), format!("dj-segment 1\nid: {id}\nparent: none\ntitle: s\nframes: 1\nstart-hash: a\nend-hash: b\n---\n")).unwrap();
         let rom_path = dir.join("t.nes");
@@ -896,7 +902,7 @@ mod tests {
         flags[0] = FLAG_OPCODE;
         flags[2] = FLAG_OPCODE;
         let mut c = Cache::open(&col, "setup", &[], CacheSettings::resolve(None, None).unwrap()).unwrap();
-        let row = ContentRow { key, segment_id: id.into(), start_hash: "a".into(), end_hash: "b".into(), body, frames: 1, ticks: None };
+        let row = ContentRow { key, segment_id: id.into(), start_hash: "a".into(), end_hash: "b".into(), body, frames: 1, ticks: None, coverage: true };
         let rec = Recording { coverage: vec![("PRG".into(), flags)], first_hits: vec![("PRG".into(), 0, 0), ("PRG".into(), 2, 0)], ..Default::default() };
         c.record(&row, &rec).unwrap();
         drop(c);
@@ -981,7 +987,7 @@ mod tests {
         let w = &w[0];
         assert_eq!((w.entry.as_str(), w.range.as_str(), w.at.as_str()), ("unreachable entry 1", "PRG:0x0002-0x0003", "PRG:0x0002"));
         assert_eq!(w.segments, vec!["11111111-1111-1111-1111-111111111111"]);
-        assert_eq!(w.text(&p.col), "annotations.toml unreachable entry 1 (PRG:0x0002-0x0003) ran as code at PRG:0x0002 in \"s\"");
+        assert_eq!(w.text(&p.col), "coverage.toml unreachable entry 1 (PRG:0x0002-0x0003) ran as code at PRG:0x0002 in \"s\"");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

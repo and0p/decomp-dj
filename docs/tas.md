@@ -16,7 +16,7 @@ dj import-tas movie.bk2 [--title TEXT] [--strict] [--rom ROM]
 ```
 
 This adds one **root segment**, holding the whole movie, and prints its id. It has no
-hashes yet. Clean it (`dj clean <id>`), or play it to its end in the GUI, to record them.
+hashes yet. Verify it (`dj verify <id>`), or play it to its end in the GUI, to record them.
 
 What the segment gets:
 
@@ -134,7 +134,7 @@ warning: this movie may not play as expected in another emulator, because the ch
   * 5 RNG advances
 ```
 
-`--strict` refuses the export instead. A dirty chain is exported with a warning, since
+`--strict` refuses the export instead. A chain with segments that need play is exported with a warning, since
 nothing has checked that it still plays as recorded.
 
 ### What has been checked

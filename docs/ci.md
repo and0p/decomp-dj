@@ -25,14 +25,15 @@ dj parity check --compare port --tag ci --junit parity.xml
 
 `dj parity check` takes segment ids (or unique prefixes), `--tag NAME` (repeatable: the
 segments whose `tags:` header has any of them), and `--children` to add the segments below
-each one chosen. With none of these it checks every clean segment.
+each one chosen. With none of these it checks every segment whose recorded hashes hold.
 
 Tag the segments that gate a pull request (`tags: ci` in their header, or in the GUI's
 Properties): a handful that reach the code the port has done, rather than every long
 segment. The rest can run on a schedule or before a release.
 
-Segments must be clean (their hashes recorded in the files). One that isn't is left out
-and listed as skipped. Clean them locally (`dj clean`) and commit.
+A segment's recorded hashes must hold ([playback.md](playback.md#status): recorded in the
+files, each starting where its parent ends). One whose hashes don't is left out
+and listed as skipped. Verify them locally (`dj verify`) and commit.
 
 ## The ROM and the cores
 
@@ -70,8 +71,8 @@ In CI:
 dj cache seed states/
 ```
 
-loads each state, works out its state hash, and stores it only when that is a clean
-segment's recorded end hash. Anything else is refused and named, and the command exits 1:
+loads each state, works out its state hash, and stores it only when that is the recorded
+end hash of a segment whose hashes hold. Anything else is refused and named, and the command exits 1:
 a state from an older version of the project, from a core build that plays differently, or
 not a state at all. So a stale archive fails the job early rather than giving wrong results.
 

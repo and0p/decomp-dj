@@ -9,9 +9,6 @@ tas-file: archanfel,baxter-tetris-modeb.bk2
 tas-author: Archanfel & Baxter
 tas-rerecords: 25666
 tas-modified: for Mesen: frame-0 reset removed, every input 1 frame earlier, needs mesen_allow_invalid_input; extended past the movie to the win
-start-hash: ca66ab9fe2af9439a6e36932460d42c6
-start-frame: 0
-end-hash: bb44c9e5c31b677019abc4b33cafd653
 ---
 0 [EVENT] Imported from archanfel,baxter-tetris-modeb.bk2 (BizHawk NesHawk), modified to sync on Mesen (see tas-modified)
 266 P1 JOYPAD START 1

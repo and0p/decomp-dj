@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
-use crate::project::{Project, Status};
+use crate::project::{LocalPass, Project, Status};
 use crate::format::{Command, Segment};
 
 // ---- settings ------------------------------------------------------------------
@@ -148,8 +148,20 @@ impl CacheSettings {
 // ---- keys ------------------------------------------------------------------------
 
 /// What a segment does, without its title, tags or comments: its length, the devices in
-/// effect at its start, and its lines.
+/// effect at its start, and the lines that can change what the game does. Events and
+/// screenshots are notes on a play (`Command::changes_state`), so adding or editing one
+/// leaves the stored pass of the content as it is.
 pub fn body_hash(r: &Segment, devices: &BTreeMap<u32, u32>) -> Result<String> {
+    body_hash_of(r, devices, false)
+}
+
+/// The body hash as it was while it took in every line, events and screenshots too: what
+/// the rows of an older database are filed under (`adopt_older_keys`).
+fn older_body_hash(r: &Segment, devices: &BTreeMap<u32, u32>) -> Result<String> {
+    body_hash_of(r, devices, true)
+}
+
+fn body_hash_of(r: &Segment, devices: &BTreeMap<u32, u32>, notes: bool) -> Result<String> {
     let mut h = blake3::Hasher::new();
     h.update(format!("frames {}\n", r.frames()?).as_bytes());
     for (p, d) in devices {
@@ -162,7 +174,7 @@ pub fn body_hash(r: &Segment, devices: &BTreeMap<u32, u32>) -> Result<String> {
             h.update(format!("{field} {b}\n").as_bytes());
         }
     }
-    for l in &r.lines {
+    for l in r.lines.iter().filter(|l| notes || l.command.changes_state()) {
         let text = r.line_command_text(l.line_no).unwrap_or_default();
         h.update(format!("{} {}\n", l.frame, text).as_bytes());
     }
@@ -170,7 +182,7 @@ pub fn body_hash(r: &Segment, devices: &BTreeMap<u32, u32>) -> Result<String> {
 }
 
 /// The content key (.agents/_archive/CACHE_PLAN.md): setup, start state and body. Derived rows are filed
-/// under it, so renaming or moving a segment invalidates nothing.
+/// under it, so renaming or moving a segment, or adding a marker to it, invalidates nothing.
 pub fn content_key(setup: &str, start_hash: &str, body: &str) -> String {
     let mut h = blake3::Hasher::new();
     h.update(setup.as_bytes());
@@ -212,6 +224,9 @@ pub struct ContentRow {
     pub body: String,
     pub frames: u64,
     pub ticks: Option<u64>,
+    /// Whether the play gathered coverage: false for one played while the project had
+    /// none (no coverage.toml), which a clean fills in once it has.
+    pub coverage: bool,
 }
 
 /// Everything recorded while one segment played, written in one transaction.
@@ -260,6 +275,8 @@ impl Cache {
         }
         let info = serde_json::to_string(&info_map)?;
         conn.execute("INSERT OR REPLACE INTO setups(id, info) VALUES (?1, ?2)", params![setup, info])?;
+        let mut conn = conn;
+        adopt_older_keys(&mut conn, col)?;
         let c = Cache { conn, settings, setup: setup.to_string(), path };
         c.refresh_annotations(col)?;
         Ok(c)
@@ -271,12 +288,13 @@ impl Cache {
     pub fn open_existing(col: &Project) -> Result<Connection> {
         let path = cache_path(col);
         if !path.exists() {
-            bail!("no local database yet ({}); run `dj clean` first", path.display());
+            bail!("no local database yet ({}); run `dj verify` first", path.display());
         }
-        let conn = Connection::open(&path)?;
+        let mut conn = Connection::open(&path)?;
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
         conn.execute_batch(SCHEMA)?;
         add_columns(&conn);
+        adopt_older_keys(&mut conn, col)?;
         Ok(conn)
     }
 
@@ -293,7 +311,7 @@ impl Cache {
         self.conn.transaction_with_behavior(TransactionBehavior::Immediate)
     }
 
-    /// Copies annotations.toml into the `annotation` table, for `dj sql`.
+    /// Copies the annotations (coverage.toml) into the `annotation` table, for `dj sql`.
     fn refresh_annotations(&self, col: &Project) -> Result<()> {
         let ann = crate::annotations::Annotations::load(&col.root)?;
         self.conn.execute("DELETE FROM annotation", [])?;
@@ -360,7 +378,7 @@ impl Cache {
         Ok(self
             .conn
             .query_row(
-                "SELECT key, segment_id, start_hash, end_hash, body, frames, ticks FROM contents WHERE key = ?1",
+                "SELECT key, segment_id, start_hash, end_hash, body, frames, ticks, has_coverage FROM contents WHERE key = ?1",
                 [key],
                 |r| {
                     Ok(ContentRow {
@@ -371,6 +389,8 @@ impl Cache {
                         body: r.get(4)?,
                         frames: r.get::<_, i64>(5)? as u64,
                         ticks: r.get::<_, Option<i64>>(6)?.map(|t| t as u64),
+                        // Before the column, every play gathered it.
+                        coverage: r.get::<_, Option<i64>>(7)?.is_none_or(|c| c != 0),
                     })
                 },
             )
@@ -389,6 +409,12 @@ impl Cache {
     }
 
     /// Writes one played segment: its row, snapshots, previews, coverage and first hits.
+    ///
+    /// Content played before that ended the same ran the same code (its key is the setup,
+    /// the start state and the lines), so its coverage and first hits are left as they are:
+    /// rewriting them is tens of thousands of rows, a pause of a second or more at the end
+    /// of every replay. A play without coverage (`row.coverage` false) keeps what a play
+    /// with it stored.
     pub fn record(&mut self, row: &ContentRow, rec: &Recording) -> Result<()> {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
         let (setup, page_bytes) = (self.setup.clone(), self.settings.page_bytes);
@@ -400,21 +426,28 @@ impl Cache {
         for (frame, role, png) in &rec.images {
             tx.execute("INSERT OR REPLACE INTO images(content, frame, role, png) VALUES (?1,?2,?3,?4)", params![row.key, *frame as i64, role, png])?;
         }
-        tx.execute("DELETE FROM coverage WHERE content = ?1", [&row.key])?;
-        for (region, flags) in &rec.coverage {
-            let z = zstd::bulk::compress(flags, 3)?;
-            tx.execute("INSERT INTO coverage(content, region, size, flags) VALUES (?1,?2,?3,?4)", params![row.key, region, flags.len() as i64, z])?;
-        }
-        tx.execute("DELETE FROM first_hits WHERE content = ?1", [&row.key])?;
-        {
-            let mut st = tx.prepare_cached("INSERT INTO first_hits(content, region, rom_offset, frame) VALUES (?1,?2,?3,?4)")?;
-            for (region, off, frame) in &rec.first_hits {
-                st.execute(params![row.key, region, *off as i64, *frame as i64])?;
+        // What is stored for this content: how it ended, and whether with its coverage.
+        let stored: Option<(String, Option<i64>)> = tx.query_row("SELECT end_hash, has_coverage FROM contents WHERE key = ?1", [&row.key], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+        let stored_coverage = stored.as_ref().is_some_and(|(_, c)| c.is_none_or(|c| c != 0));
+        let keep = stored.as_ref().is_some_and(|(end, _)| *end == row.end_hash) && (stored_coverage || !row.coverage);
+        if !keep {
+            tx.execute("DELETE FROM coverage WHERE content = ?1", [&row.key])?;
+            tx.execute("DELETE FROM first_hits WHERE content = ?1", [&row.key])?;
+            if row.coverage {
+                for (region, flags) in &rec.coverage {
+                    let z = zstd::bulk::compress(flags, 3)?;
+                    tx.execute("INSERT INTO coverage(content, region, size, flags) VALUES (?1,?2,?3,?4)", params![row.key, region, flags.len() as i64, z])?;
+                }
+                let mut st = tx.prepare_cached("INSERT INTO first_hits(content, region, rom_offset, frame) VALUES (?1,?2,?3,?4)")?;
+                for (region, off, frame) in &rec.first_hits {
+                    st.execute(params![row.key, region, *off as i64, *frame as i64])?;
+                }
             }
         }
+        let has_coverage = if keep { stored_coverage } else { row.coverage };
         tx.execute(
-            "INSERT OR REPLACE INTO contents(key, setup, segment_id, start_hash, end_hash, body, frames, ticks, played_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-            params![row.key, setup, row.segment_id, row.start_hash, row.end_hash, row.body, row.frames as i64, row.ticks.map(|t| t as i64), now],
+            "INSERT OR REPLACE INTO contents(key, setup, segment_id, start_hash, end_hash, body, frames, ticks, played_at, has_coverage) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+            params![row.key, setup, row.segment_id, row.start_hash, row.end_hash, row.body, row.frames as i64, row.ticks.map(|t| t as i64), now, has_coverage as i64],
         )?;
         tx.execute("INSERT OR REPLACE INTO segment_runs(segment_id, content, played_at) VALUES (?1,?2,?3)", params![row.segment_id, row.key, now])?;
         tx.commit()?;
@@ -563,6 +596,99 @@ pub fn current_keys(conn: &Connection, col: &Project, setup: &str) -> Result<BTr
     Ok(out)
 }
 
+/// What the database holds for the current content of each segment, under `setup`: the
+/// local half of a segment's status (`Project::standing`). No emulation.
+pub fn local_passes(conn: &Connection, col: &Project, setup: &str) -> Result<BTreeMap<String, LocalPass>> {
+    let mut row = conn.prepare_cached("SELECT end_hash, has_coverage FROM contents WHERE key = ?1 AND setup = ?2")?;
+    let mut out = BTreeMap::new();
+    for (id, (key, _)) in current_keys(conn, col, setup)? {
+        let found: Option<(String, Option<i64>)> = match &key {
+            Some(k) => row.query_row(params![k, setup], |r| Ok((r.get(0)?, r.get(1)?))).optional()?,
+            None => None,
+        };
+        let pass = match found {
+            None => LocalPass::Missing,
+            Some((end, _)) if col.segments[&id].get("end-hash").is_some_and(|e| e != end) => LocalPass::Differs,
+            // Before the column, every play gathered coverage.
+            Some((_, cov)) if cov == Some(0) && col.coverage_on() => LocalPass::NoCoverage,
+            Some(_) => LocalPass::Stored,
+        };
+        out.insert(id, pass);
+    }
+    Ok(out)
+}
+
+/// The setup played last, for tools that have no core loaded to work the current one out.
+pub fn last_setup(conn: &Connection) -> Option<String> {
+    conn.query_row("SELECT setup FROM contents ORDER BY played_at DESC LIMIT 1", [], |r| r.get(0)).ok()
+}
+
+/// Re-files what an older database holds for the current segments. Content keys used to
+/// take in `[EVENT]` and `[SCREENSHOT]` lines; they no longer do, so a pass stored under an
+/// older key would look as if it had never been played. Every open calls this: it reads a
+/// little, and writes only when it finds rows under an older key, so a database (or a
+/// branch's segments) that comes along later is brought over as well. Returns how many
+/// keys it moved.
+pub fn adopt_older_keys(conn: &mut Connection, col: &Project) -> Result<usize> {
+    // Segments whose key changed: those with a line that is only a note.
+    let mut bodies: Vec<(String, String, Option<String>)> = vec![];
+    for (id, r) in &col.segments {
+        if r.lines.iter().all(|l| l.command.changes_state()) {
+            continue;
+        }
+        let devices = crate::player::devices_at_start(col, id)?;
+        let start = r.get("start-hash").map(String::from).or_else(|| r.parent().and_then(|p| col.segments.get(p)).and_then(|p| p.get("end-hash").map(String::from)));
+        bodies.push((older_body_hash(r, &devices)?, body_hash(r, &devices)?, start));
+    }
+    if bodies.is_empty() {
+        return Ok(0);
+    }
+    // (older key, key now, body now), from the passes that reached the end (`contents`
+    // names their body), and from those that didn't, which left only snapshots and
+    // previews under the key their start gives.
+    let mut moves: BTreeMap<String, (String, String)> = BTreeMap::new();
+    {
+        // One pass over `contents` (its body has no index), not one for each segment.
+        let now_of: HashMap<&str, &str> = bodies.iter().map(|(older, now, _)| (older.as_str(), now.as_str())).collect();
+        let mut played = conn.prepare("SELECT key, setup, start_hash, body FROM contents")?;
+        let mut rows = played.query([])?;
+        while let Some(row) = rows.next()? {
+            let (key, setup, start, body): (String, String, String, String) = (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
+            if let Some(now) = now_of.get(body.as_str()) {
+                moves.insert(key, (content_key(&setup, &start, now), now.to_string()));
+            }
+        }
+        let mut cut_short = conn.prepare("SELECT 1 FROM frames WHERE content = ?1 UNION ALL SELECT 1 FROM images WHERE content = ?1 LIMIT 1")?;
+        let setups: Vec<String> = conn.prepare("SELECT id FROM setups")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        for (older, now, start) in &bodies {
+            let Some(start) = start else { continue };
+            for setup in &setups {
+                let key = content_key(setup, start, older);
+                if !moves.contains_key(&key) && cut_short.exists([&key])? {
+                    moves.insert(key, (content_key(setup, start, now), now.clone()));
+                }
+            }
+        }
+    }
+    if moves.is_empty() {
+        return Ok(0);
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    for (older, (now, body)) in &moves {
+        // Two segments that differ only in their notes have one key now: the first one
+        // moved keeps its rows, and what the other would put in the same place is dropped.
+        tx.execute("UPDATE OR IGNORE contents SET key = ?2, body = ?3 WHERE key = ?1", params![older, now, body])?;
+        tx.execute("DELETE FROM contents WHERE key = ?1", [older])?;
+        tx.execute("UPDATE segment_runs SET content = ?2 WHERE content = ?1", params![older, now])?;
+        for t in ["frames", "images", "coverage", "first_hits", "parity_runs", "segments_now"] {
+            tx.execute(&format!("UPDATE OR IGNORE {t} SET content = ?2 WHERE content = ?1"), params![older, now])?;
+            tx.execute(&format!("DELETE FROM {t} WHERE content = ?1"), [older])?;
+        }
+    }
+    tx.commit()?;
+    Ok(moves.len())
+}
+
 /// Rebuilds `segments_now` (and so the views built on it) for `setup`, from the segment
 /// files as they are now. `dj sql` calls it with the setup played last, so its queries see
 /// the current files without opening a core.
@@ -582,6 +708,9 @@ pub fn refresh_segments_now(conn: &mut Connection, col: &Project, setup: &str) -
 pub(crate) fn add_columns(conn: &Connection) {
     let _ = conn.execute("ALTER TABLE parity_failures ADD COLUMN preroll INTEGER NOT NULL DEFAULT 0", []);
     let _ = conn.execute("ALTER TABLE parity_failures ADD COLUMN at TEXT NOT NULL DEFAULT ''", []);
+    // Whether a content was played with coverage gathered. NULL: from before a project
+    // could do without it, so yes.
+    let _ = conn.execute("ALTER TABLE contents ADD COLUMN has_coverage INTEGER", []);
 }
 
 pub(crate) const SCHEMA: &str = "
@@ -716,6 +845,143 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn with_lines(id: &str, start: &str, end: &str, lines: &[&str]) -> Segment {
+        let mut r = Segment::new(id, None, id, 20);
+        r.set("start-hash", start);
+        r.set("end-hash", end);
+        for l in lines {
+            let (frame, command) = crate::format::parse_body_line(l).unwrap();
+            r.insert_command(frame, &command).unwrap();
+        }
+        r
+    }
+
+    /// Events and screenshots are notes on a play: they are no part of the content key.
+    #[test]
+    fn notes_are_not_part_of_the_key() {
+        let none = BTreeMap::new();
+        let body = |lines: &[&str]| body_hash(&with_lines("a", "A0", "A1", lines), &none).unwrap();
+        let plain = body(&["2 P1 JOYPAD B 1"]);
+        assert_eq!(body(&["2 P1 JOYPAD B 1", "2 [EVENT] B is down", "5 [EVENT @1,2] later", "7 [SCREENSHOT]"]), plain);
+        assert_ne!(body(&["2 P1 JOYPAD B 1", "5 P1 JOYPAD B 0"]), plain);
+        assert_ne!(body(&["3 P1 JOYPAD B 1"]), plain);
+        assert_ne!(body(&["2 P1 JOYPAD B 1", "5 [WRITE] RAM 0x10 01"]), plain);
+    }
+
+    /// A database filled while events were part of the key is re-filed when it is opened:
+    /// what was stored for a segment with a marker is still found.
+    #[test]
+    fn rows_under_older_keys_are_adopted() {
+        let (dir, mut col) = project("older-keys");
+        // a and b differ only in a marker and start alike: one content now, two before.
+        // c has no notes, so its key never changed. d's pass was cut short: snapshots only.
+        for r in [
+            with_lines("a", "S", "E", &["2 P1 JOYPAD B 1", "4 [EVENT] first"]),
+            with_lines("b", "S", "E", &["2 P1 JOYPAD B 1", "9 [EVENT] second"]),
+            with_lines("c", "S", "C1", &["3 P1 JOYPAD A 1"]),
+            with_lines("d", "D0", "D1", &["1 P1 JOYPAD A 1", "6 [SCREENSHOT]"]),
+        ] {
+            col.segments.insert(r.id().unwrap().to_string(), r);
+        }
+        let devices = |id: &str| crate::player::devices_at_start(&col, id).unwrap();
+        let older_body = |id: &str| older_body_hash(&col.segments[id], &devices(id)).unwrap();
+        let older = |id: &str, start: &str| content_key("setup", start, &older_body(id));
+        let now = |id: &str, start: &str| content_key("setup", start, &body_hash(&col.segments[id], &devices(id)).unwrap());
+        assert_eq!(now("a", "S"), now("b", "S"));
+        assert_ne!(older("a", "S"), older("b", "S"));
+        assert_eq!(older("c", "S"), now("c", "S"));
+
+        let mut c = open(&col);
+        for (id, end) in [("a", "E"), ("b", "E"), ("c", "C1")] {
+            let (key, body) = (older(id, "S"), older_body(id));
+            c.conn.execute("INSERT INTO contents(key, setup, segment_id, start_hash, end_hash, body, frames, has_coverage) VALUES (?1, 'setup', ?2, 'S', ?3, ?4, 20, 1)", params![key, id, end, body]).unwrap();
+            c.conn.execute("INSERT INTO segment_runs VALUES (?1, ?2, 0)", params![id, key]).unwrap();
+            c.conn.execute("INSERT INTO coverage VALUES (?1, 'PRG', 1, x'00')", [&key]).unwrap();
+            c.conn.execute("INSERT INTO first_hits VALUES (?1, 'PRG', 16, 3)", [&key]).unwrap();
+            c.conn.execute("INSERT INTO parity_runs VALUES ('decomp', 'b1', ?1, ?2, 20, 20, 0, 0, NULL, 0)", params![key, id]).unwrap();
+        }
+        // Each pass took a snapshot at frame 0 and at its own marker.
+        for (id, start, frames) in [("a", "S", [0, 4]), ("b", "S", [0, 9]), ("d", "D0", [0, 6])] {
+            for f in frames {
+                c.conn.execute("INSERT INTO frames VALUES (?1, ?2, ?3)", params![older(id, start), f, format!("{id}{f}")]).unwrap();
+            }
+        }
+        // Before: only c, whose key is the same, is found.
+        let passes = local_passes(c.conn(), &col, "setup").unwrap();
+        assert_eq!((passes["a"], passes["b"], passes["c"]), (LocalPass::Missing, LocalPass::Missing, LocalPass::Stored));
+
+        assert_eq!(adopt_older_keys(&mut c.conn, &col).unwrap(), 3);
+        let passes = local_passes(c.conn(), &col, "setup").unwrap();
+        assert_eq!((passes["a"], passes["b"], passes["c"]), (LocalPass::Stored, LocalPass::Stored, LocalPass::Stored));
+        let count = |sql: &str, key: &str| c.conn.query_row(sql, [key], |r| r.get::<_, i64>(0)).unwrap();
+        let (ab, d) = (now("a", "S"), now("d", "D0"));
+        for t in ["contents WHERE key", "coverage WHERE content", "first_hits WHERE content", "parity_runs WHERE content"] {
+            assert_eq!(count(&format!("SELECT count(*) FROM {t} = ?1"), &ab), 1, "{t}");
+        }
+        // Both segments' last play is the one content, which has the snapshots of both passes.
+        assert_eq!(count("SELECT count(*) FROM segment_runs WHERE content = ?1", &ab), 2);
+        assert_eq!(c.stored_frames(&ab).unwrap().iter().map(|(f, _)| *f).collect::<Vec<_>>(), vec![0, 4, 9]);
+        assert_eq!(c.stored_frames(&d).unwrap().iter().map(|(f, _)| *f).collect::<Vec<_>>(), vec![0, 6]);
+        // Nothing is left under an older key, and a second open finds nothing to move.
+        for id in ["a", "b"] {
+            for t in ["contents WHERE key", "frames WHERE content", "coverage WHERE content", "first_hits WHERE content", "parity_runs WHERE content", "segment_runs WHERE content"] {
+                assert_eq!(count(&format!("SELECT count(*) FROM {t} = ?1"), &older(id, "S")), 0, "{t}");
+            }
+        }
+        assert_eq!(adopt_older_keys(&mut c.conn, &col).unwrap(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A segment's status joins the hashes in the files with what this machine has played.
+    #[test]
+    fn standing_joins_the_files_and_the_database() {
+        use crate::project::{Standing, Why};
+        let (dir, mut col) = project("standing");
+        let seg = |id: &str, parent: Option<&str>, start: Option<&str>, end: Option<&str>| {
+            // A length of its own, so no two have the same content.
+            let mut r = Segment::new(id, parent, id, 10 + id.as_bytes()[0] as u64);
+            if let Some(h) = start {
+                r.set("start-hash", h);
+            }
+            if let Some(h) = end {
+                r.set("end-hash", h);
+            }
+            r
+        };
+        // a: played here and ended as recorded. b: played here, ended differently. c: its
+        // hashes hold but nothing is stored. d: no end hash. e: below d. f: starts where a
+        // no longer ends.
+        for r in [
+            seg("a", None, Some("A0"), Some("A1")),
+            seg("b", Some("a"), Some("A1"), Some("B1")),
+            seg("c", Some("a"), Some("A1"), Some("C1")),
+            seg("d", Some("a"), Some("A1"), None),
+            seg("e", Some("d"), None, Some("E1")),
+            seg("f", Some("a"), Some("old"), Some("F1")),
+        ] {
+            col.segments.insert(r.id().unwrap().to_string(), r);
+        }
+        let c = open(&col);
+        let key = |id: &str, start: &str| content_key("setup", start, &body_hash(&col.segments[id], &crate::player::devices_at_start(&col, id).unwrap()).unwrap());
+        for (id, start, end, cov) in [("a", "A0", "A1", 1), ("b", "A1", "other", 1)] {
+            c.conn.execute("INSERT INTO contents(key, setup, segment_id, start_hash, end_hash, body, frames, has_coverage) VALUES (?1, 'setup', ?2, ?3, ?4, '', 10, ?5)", params![key(id, start), id, start, end, cov]).unwrap();
+        }
+        let local = local_passes(c.conn(), &col, "setup").unwrap();
+        let st = |id: &str| col.standing(id, Some(local[id]));
+        assert_eq!(st("a"), Standing::Verified);
+        assert_eq!(st("b"), Standing::Changed);
+        assert_eq!(st("c"), Standing::NeedsPlay(Why::NotPlayedHere));
+        assert_eq!(st("d"), Standing::NeedsPlay(Why::Unrecorded));
+        assert_eq!(st("e"), Standing::NeedsPlay(Why::Above));
+        assert_eq!(st("f"), Standing::NeedsPlay(Why::ParentMoved));
+        // With no database to ask, recorded hashes that hold are all there is to go on.
+        assert_eq!(col.standing("c", None), Standing::Verified);
+        assert_eq!(col.standing("d", None), Standing::NeedsPlay(Why::Unrecorded));
+        // Another setup (a rebuilt core, say) has played none of it.
+        assert!(local_passes(c.conn(), &col, "other").unwrap().values().all(|p| *p == LocalPass::Missing));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// `record` and `put_snapshot` read before they write. While another connection holds the
     /// write lock they must wait for it (busy_timeout), not fail with "database is locked".
     #[test]
@@ -728,7 +994,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(300));
             blocker.execute_batch("COMMIT").unwrap();
         });
-        let row = ContentRow { key: "k".into(), segment_id: "s".into(), start_hash: "a".into(), end_hash: "b".into(), body: "x".into(), frames: 1, ticks: None };
+        let row = ContentRow { key: "k".into(), segment_id: "s".into(), start_hash: "a".into(), end_hash: "b".into(), body: "x".into(), frames: 1, ticks: None, coverage: true };
         let rec = Recording { snapshots: vec![(0, "h".into(), vec![1, 2, 3])], ..Default::default() };
         c.record(&row, &rec).unwrap();
         release.join().unwrap();
@@ -748,7 +1014,7 @@ mod tests {
                 std::thread::spawn(move || {
                     let mut c = open(&col);
                     for n in 0..20u8 {
-                        let row = ContentRow { key: format!("k{n}"), segment_id: "s".into(), start_hash: "a".into(), end_hash: "b".into(), body: "x".into(), frames: 1, ticks: None };
+                        let row = ContentRow { key: format!("k{n}"), segment_id: "s".into(), start_hash: "a".into(), end_hash: "b".into(), body: "x".into(), frames: 1, ticks: None, coverage: true };
                         let rec = Recording { snapshots: vec![(0, format!("h{i}{n}"), vec![i, n, 3])], ..Default::default() };
                         c.record(&row, &rec).unwrap();
                         c.put_snapshot(&format!("e{i}{n}"), &[i, n]).unwrap();

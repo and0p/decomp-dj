@@ -1,0 +1,8 @@
+dj-lock 1
+# What playing each segment reached, for the content it was recorded for. dj writes this
+# file (dj verify, or saving in dj-gui): commit it with the segments, and don't edit it. A
+# line that no longer fits its segment is ignored, so after a merge keep both sides' lines.
+374273d6-1743-4171-9800-a2d9dfeccf75 cac06ff1f8039410 60 cefcb1187ebeccee8a0d2dfce7abde2f 9a459a5a0e2f4a3c901fff4521865e32
+9991bc4f-1fbc-47f9-9757-a0f563639680 85cbdfb3bd3e69cc 0 ae199f7e45670ec45c8f71baa9f12aae cefcb1187ebeccee8a0d2dfce7abde2f
+d68d1854-0256-4d13-a51b-23518c17cde5 bb4f666217505ed1 60 cefcb1187ebeccee8a0d2dfce7abde2f 428968822ae3c281842470b89d1ef9d1
+dbe7a097-0c2a-471f-bdad-dc6cc7140337 e7b97a6e696982b1 60 cefcb1187ebeccee8a0d2dfce7abde2f 8f97ab36b5e95b2a26ba6a2884eec723

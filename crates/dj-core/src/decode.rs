@@ -407,7 +407,7 @@ impl Decoders {
 /// Splits each function into instructions and basic blocks with `dec`, by a linear sweep
 /// from its start. `code` holds the bytes and `base(f)` says where `f.offset` lies in it
 /// (None: no bytes, the function is skipped). `data` (region offsets, inclusive, such as
-/// jump tables from annotations.toml) isn't read as code: the sweep starts again after each
+/// jump tables from coverage.toml) isn't read as code: the sweep starts again after each
 /// range, with a new block there.
 ///
 /// A block ends after an instruction that leaves the straight line (and its delay slots),

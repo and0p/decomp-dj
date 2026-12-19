@@ -30,7 +30,7 @@ fn note<T>(p: &Page<T>) {
 
 fn hit_line(h: &SegmentHit) -> String {
     let snap = h.nearest_snapshot.map(|n| format!("snapshot at {n}")).unwrap_or_else(|| "no snapshot".into());
-    let dirty = if h.counts { "" } else { "  (dirty: doesn't count)" };
+    let dirty = if h.counts { "" } else { "  (needs play: doesn't count)" };
     format!("{} {:<32} frame {:<6} depth {}  {snap}{dirty}", h.short, h.title, h.frame, h.depth)
 }
 
@@ -70,7 +70,7 @@ pub fn summary(dir: &Path, segments: bool, q: &QueryArgs) -> Result<()> {
         v["smallest_set"] = serde_json::to_value(&smallest)?;
         return json(&v);
     }
-    println!("coverage of the current, clean, saved segments (setup {})", s.setup);
+    println!("coverage of the saved, verified segments (setup {})", s.setup);
     if s.symbols {
         println!("instructions  {:>6} / {:<6} {:.1}%", s.instructions.covered, s.instructions.total, s.instructions.percent);
         println!("blocks        {:>6} / {:<6} {:.1}%", s.blocks.covered, s.blocks.total, s.blocks.percent);
@@ -81,7 +81,7 @@ pub fn summary(dir: &Path, segments: bool, q: &QueryArgs) -> Result<()> {
         println!("opcode bytes run: {} (no symbol map)", s.instructions.covered);
     }
     if s.unreachable_instructions + s.data_bytes > 0 {
-        println!("left out (annotations.toml): {} unreachable, {} data bytes, {} whole functions", s.unreachable_instructions, s.data_bytes, s.annotated_functions);
+        println!("left out (coverage.toml): {} unreachable, {} data bytes, {} whole functions", s.unreachable_instructions, s.data_bytes, s.annotated_functions);
     }
     for w in &s.annotation_warnings {
         println!("warning: {w}");
@@ -96,12 +96,12 @@ pub fn summary(dir: &Path, segments: bool, q: &QueryArgs) -> Result<()> {
         println!("opcode bytes run in {region:<5} {n}");
     }
     let out = &s.segments_left_out;
-    println!("{} segments counted; left out: {} dirty, {} not played with their current content, {} unsaved (drafts)", s.segments, out.dirty, out.unplayed, out.unsaved);
+    println!("{} segments counted; left out: {} that need play, {} not played here with their current content, {} unsaved (drafts)", s.segments, out.dirty, out.unplayed, out.unsaved);
     if out.unsaved > 0 {
         println!("  +{} the unsaved ones would add once saved", s.unsaved_would_add);
     }
     if s.if_cleaned > 0 {
-        println!("  +{} the dirty ones ran when last played: it counts once they are clean (dj clean)", s.if_cleaned);
+        println!("  +{} the ones that need play ran when last played: it counts once they are verified (dj verify)", s.if_cleaned);
     }
     if !segments {
         for t in &s.top_segments {

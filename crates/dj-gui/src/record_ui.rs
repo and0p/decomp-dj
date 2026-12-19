@@ -24,15 +24,14 @@ impl App {
     pub(crate) fn set_recording(&mut self, on: bool) {
         let on = on && self.record_blocked().is_none();
         if on != self.rec.recording && on {
-            let how = if self.rec.cfg.frame_by_frame { t::COMMIT_A_FRAME_WITH_THE } else { t::PLAY_TO_RECORD_WHAT_YOU };
-            self.info(format!("Recording into player {}: {how}. Escape stops.", self.rec.cfg.port + 1));
+            let commit = self.rec.keymap.commit.map(|k| format!(", or write one frame at a time with {}", k.name())).unwrap_or_default();
+            self.info(format!("Recording into player {}: {}{commit}. Escape stops.", self.rec.cfg.port + 1, t::PLAY_TO_RECORD_WHAT_YOU));
         }
         self.rec.recording = on;
         self.roll.recording = on;
         self.rec.pass = false;
         self.rec.live = false;
         self.rec.hold = None;
-        self.rec.resume = false;
     }
 
     pub(crate) fn save_record_settings(&mut self) {
@@ -151,19 +150,21 @@ impl App {
         }
     }
 
-    /// Real time: writes the held buttons into the frame about to play. False: stop here.
+    /// Playing: writes the held buttons into the frame about to play. False: stop here.
     pub(crate) fn record_live(&mut self, chord: Option<&[InputKey]>) -> bool {
         let Some(chord) = chord else { return true };
-        if !self.rec.recording || self.rec.cfg.frame_by_frame {
+        if !self.rec.recording {
             return true;
         }
         let Some(f) = self.pb.as_ref().map(|p| p.ran) else { return true };
         self.record_frame(f, Some(chord))
     }
 
-    /// Frame by frame: commit writes the held buttons to the next frame and runs it;
-    /// rewind steps back one frame (clearing the frame it leaves when asked). Holding
-    /// either repeats at the playback speed after a short delay.
+    /// The recording keys, playing or paused: commit writes the held buttons to the next
+    /// frame and runs it; rewind steps back one frame (clearing the frame it leaves when
+    /// asked). Holding either repeats at the playback speed after a short delay. Both leave
+    /// playback paused: what comes next (more frames, or playing on, at what speed) is
+    /// for whoever is recording to say.
     pub(crate) fn record_keys(&mut self, ctx: &egui::Context, dt: f64) {
         if !self.rec.recording {
             return;
@@ -174,7 +175,6 @@ impl App {
         }
         if ctx.egui_wants_keyboard_input() || self.dlg.mapping.is_some() || self.dlg.settings.is_some() {
             self.rec.hold = None;
-            self.rec.resume = false;
             self.rec.play_hold = None;
             return;
         }
@@ -182,50 +182,45 @@ impl App {
         if let Some(id) = ctx.memory(|m| m.focused()) {
             ctx.memory_mut(|m| m.surrender_focus(id));
         }
-        // In real time a tap of the commit key (or Play / pause's) plays and pauses
-        // (App::shortcuts); holding one plays until it is let go. Rewind steps back here in
-        // both modes.
-        let fbf = self.rec.cfg.frame_by_frame;
-        if !fbf {
-            let keys = self.rec.keymap.play_keys();
-            let down = ctx.input(|i| keys.iter().any(|k| i.key_down(*k)));
-            match (down, &mut self.rec.play_hold) {
-                (true, None) => self.rec.play_hold = Some(0.0),
-                (true, Some(held)) => {
-                    *held += dt;
-                    if *held >= REC_HOLD_DELAY && !self.playing {
-                        self.playing = true;
-                    }
-                    ctx.request_repaint();
-                }
-                (false, Some(held)) => {
-                    if *held >= REC_HOLD_DELAY {
-                        self.playing = false;
-                    }
-                    self.rec.play_hold = None;
-                }
-                (false, None) => {}
-            }
-        } else {
-            self.rec.play_hold = None;
-        }
-        let (commit, rewind, shift) = ctx.input(|i| (fbf && self.rec.keymap.commit.is_some_and(|k| i.key_down(k)), self.rec.keymap.rewind.is_some_and(|k| i.key_down(k)), i.modifiers.shift));
+        let (commit, rewind, shift) = ctx.input(|i| (self.rec.keymap.commit.is_some_and(|k| i.key_down(k)), self.rec.keymap.rewind.is_some_and(|k| i.key_down(k)), i.modifiers.shift));
         let which = if commit { Some(true) } else if rewind { Some(false) } else { None };
+        // A tap of Play / pause's key plays and pauses (App::shortcuts); holding it plays
+        // until it is let go.
+        let keys = self.rec.keymap.play_keys();
+        let down = ctx.input(|i| keys.iter().any(|k| i.key_down(*k)));
+        match (down, &mut self.rec.play_hold) {
+            (true, None) => self.rec.play_hold = Some(0.0),
+            (true, Some(held)) => {
+                // Commit and rewind pause: a play key still down under them doesn't play
+                // on until it is pressed again.
+                if which.is_some() {
+                    *held = f64::NEG_INFINITY;
+                }
+                *held += dt;
+                if *held >= REC_HOLD_DELAY && !self.playing {
+                    self.playing = true;
+                }
+                ctx.request_repaint();
+            }
+            (false, Some(held)) => {
+                if *held >= REC_HOLD_DELAY {
+                    self.playing = false;
+                }
+                self.rec.play_hold = None;
+            }
+            (false, None) => {}
+        }
         let Some(c) = which else {
-            // A held commit or rewind is one pass, and one undo step.
+            // A held commit or rewind is one pass, and one undo step. Playback stays paused
+            // where it was let go.
             if self.rec.hold.take().is_some() {
                 self.rec.pass = false;
                 self.rec.live = false;
-                // Real time: recording carries on forward from where rewind was let go.
-                if !fbf && std::mem::take(&mut self.rec.resume) {
-                    self.playing = true;
-                }
             }
             return;
         };
-        if !fbf && self.rec.hold.is_none() {
-            self.rec.resume = self.playing;
-        }
+        // Paused from the press, not from the first step: nothing plays under a held key.
+        self.playing = false;
         let steps = match &mut self.rec.hold {
             Some((was, held, clock)) if *was == c => {
                 *held += dt;
@@ -245,9 +240,9 @@ impl App {
                 }
             }
             _ => {
-                if self.rec.hold.is_some() {
-                    self.rec.pass = false;
-                }
+                // A new press: its own undo step, apart from the frames played before it
+                // and from the other key's.
+                self.rec.pass = false;
                 self.rec.hold = Some((c, 0.0, 0.0));
                 1
             }
@@ -317,7 +312,7 @@ impl App {
             let tip = if self.rec.recording {
                 self.rec.keymap.tip(ui.ctx(), t::RECORDING_CLICK_TO_STOP, keys::Action::StopRecording)
             } else {
-                format!("Record inputs from the keyboard into player {} ({})", self.rec.cfg.port + 1, if self.rec.cfg.frame_by_frame { "frame by frame" } else { "real time" })
+                format!("Record inputs from the keyboard into player {}", self.rec.cfg.port + 1)
             };
             let r = ui.add_enabled(self.rec.recording || blocked.is_none(), b).on_hover_text(tip).on_disabled_hover_text(blocked.unwrap_or(""));
             let dot = if self.rec.recording {
@@ -337,7 +332,6 @@ impl App {
             let r = egui::containers::menu::MenuButton::from_button(arrow)
                 .ui(ui, |ui| {
                     let cfg = &mut self.rec.cfg;
-                    changed |= ui.checkbox(&mut cfg.frame_by_frame, t::FRAME_BY_FRAME).keep_open().on_hover_text(t::FRAME_BY_FRAME_TIP).changed();
                     changed |= ui.checkbox(&mut cfg.rewind_clears, t::REWIND_CLEARS_INPUTS).keep_open().on_hover_text(t::REWIND_CLEARS_INPUTS_TIP).changed();
                     changed |= ui.checkbox(&mut cfg.overwrite, t::OVERWRITE_ALL_INPUTS).keep_open().on_hover_text(t::OVERWRITE_ALL_INPUTS_TIP).changed();
                     changed |= ui.checkbox(&mut cfg.extend, t::EXTEND_SEGMENT).keep_open().on_hover_text(t::EXTEND_SEGMENT_TIP).changed();
@@ -362,7 +356,6 @@ impl App {
         });
         if changed {
             self.rec.hold = None;
-            self.rec.resume = false;
             self.rec.pass = false;
             self.save_record_settings();
         }
@@ -373,9 +366,9 @@ impl App {
 }
 
 impl RecState {
-    /// Real-time recording past the last frame makes the segment longer.
+    /// Recording past the last frame makes the segment longer.
     pub(crate) fn extending(&self) -> bool {
-        self.recording && self.cfg.extend && !self.cfg.frame_by_frame
+        self.recording && self.cfg.extend
     }
 
     /// Joypad controllers to record into: the project's, and always players 1 and 2.

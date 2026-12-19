@@ -1,15 +1,15 @@
 //! The tree of segments in the left sidebar.
 
 use crate::strings as t;
-use crate::widgets::{fold_button, marker_list, nest_button, status_color, status_dot};
+use crate::widgets::{fold_button, marker_list, nest_button, standing_color, standing_dot};
 use crate::{AGENT_OWNED, App, CHANGED, Clean, cov, DRAFT, roll, SideState, SideTab};
-use dj_core::project::{Project, Status};
+use dj_core::project::{Project, Standing, Status, Why};
 use eframe::egui::{self, Color32, RichText};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 impl App {
     /// The ruler band for `id`: from which frame on its hashes aren't known, in the colour of
-    /// its tree dot. None when it is clean.
+    /// a tree dot that needs playing. None when its recorded hashes hold.
     pub(crate) fn dirty_band(&self, id: &str) -> Option<roll::DirtyBand> {
         let col = self.col.as_ref()?;
         let r = col.segments.get(id)?;
@@ -17,7 +17,7 @@ impl App {
         if status == Status::Clean {
             return None;
         }
-        let color = status_color(status);
+        let color = standing_color(Standing::NeedsPlay(Why::Unrecorded));
         // While playing after an edit: what hasn't been run again yet.
         if let Some(sf) = self.pb.as_ref().filter(|p| p.id == id).and_then(|p| p.stale_from) {
             return Some(roll::DirtyBand { from: sf, color, hint: format!("Frames from {sf} on haven't been played since the last edit. Play to the end to record the new hashes.") });
@@ -36,7 +36,7 @@ impl App {
         let hint = if parent_clean {
             format!("Unrecorded from frame {from} on: its hashes aren't recorded. Play to the end to record them.")
         } else {
-            format!("Unrecorded from frame {from} on, and its parent isn't clean: clean that first, or use Project > Clean all segments.")
+            format!("Unrecorded from frame {from} on, and a segment above it needs playing first: verify that one, or use Project > Verify all segments.")
         };
         Some(roll::DirtyBand { from, color, hint })
     }
@@ -60,10 +60,10 @@ impl App {
         };
         ui.add_space(4.0);
         ui.heading(&col.config.name);
-        let changed_endings: HashSet<String> = col.segments.keys().filter(|id| self.ending_changed(id)).cloned().collect();
+        // Each segment's one status, and its hover text (docs/concepts.md, "Status").
+        let standings: HashMap<String, (Standing, &'static str)> = col.segments.keys().map(|id| { let st = self.standing(id); (id.clone(), (st, self.standing_tip(id, st))) }).collect();
         let owned: HashSet<String> = col.segments.keys().filter(|id| self.agent_owned(id)).cloned().collect();
-        let flagged = changed_endings.len();
-        summary(ui, col, flagged);
+        summary(ui, col, &standings);
         ui.add_space(2.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
@@ -157,15 +157,10 @@ impl App {
                     } else {
                         ui.add_space(14.0);
                     }
-                    let st = col.tree_status(id);
-                    let tip = match st {
-                        Status::Clean => t::STATUS_CLEAN,
-                        Status::Dirty if r.get("end-hash").is_none() => t::DIRTY_UNRECORDED_NO_END_HASH,
-                        Status::Dirty => t::DIRTY_STALE_STARTS_WHERE_ITS,
-                    };
-                    status_dot(ui, st).on_hover_text(tip);
-                    if changed_endings.contains(id) {
-                        ui.label(RichText::new("!").strong().color(CHANGED)).on_hover_text(t::ITS_ENDING_CHANGED_SINCE_IT_TIP);
+                    let (st, tip) = standings[id];
+                    standing_dot(ui, st).on_hover_text(tip);
+                    if st == Standing::Changed {
+                        ui.label(RichText::new("!").strong().color(CHANGED)).on_hover_text(tip);
                     }
                     let mut title = RichText::new(r.title());
                     if filtering && !matches.contains(id) && !(self.side.filter_below && col.chain(id).is_ok_and(|c| c.iter().any(|a| matches.contains(a)))) {
@@ -214,9 +209,6 @@ impl App {
                     };
                     let frames = r.frames().unwrap_or(0);
                     ui.label(RichText::new(format!("{frames}f")).weak().small());
-                    if self.stored_ids.contains(id) {
-                        ui.label(RichText::new(t::DB).small().color(Color32::from_rgb(110, 150, 190))).on_hover_text(t::STORED_THIS_SEGMENT_S_CURRENT_TIP);
-                    }
                     if let Some(n) = self.cov.unique.get(id) {
                         ui.label(RichText::new(format!("+{n}")).small().color(cov::COVERED))
                             .on_hover_text(format!("{n} instructions that only this segment runs (Functions tab)"));
@@ -231,11 +223,11 @@ impl App {
                             None => t::AGENT.to_string(),
                         };
                         ui.label(RichText::new(tag).small().color(DRAFT)).on_hover_text(match &live {
-                            Some(s) => format!("An agent's draft, open in its session {s}: the agent's, so read-only here, and not saved or cleaned. Right-click to follow it or take it over."),
+                            Some(s) => format!("An agent's draft, open in its session {s}: the agent's, so read-only here, and not saved or verified. Right-click to follow it or take it over."),
                             None => t::AN_AGENT_S_DRAFT_IN.into(),
                         });
                     }
-                    let resp = resp.on_hover_ui(|ui| row_hover(ui, r, id, st, self.edited.contains(id), is_draft));
+                    let resp = resp.on_hover_ui(|ui| row_hover(ui, r, id, tip, self.edited.contains(id), is_draft));
                     if resp.double_clicked() {
                         double = Some(id.to_string());
                     } else if resp.clicked() {
@@ -368,23 +360,29 @@ struct TreeEvents {
     context: Option<(String, &'static str)>,
 }
 
-/// Under the project's name: how many segments are clean and dirty, changed endings, and agent drafts.
-fn summary(ui: &mut egui::Ui, col: &Project, flagged: usize) {
-    let (mut clean, mut dirty) = (0, 0);
-    for id in col.segments.keys().filter(|id| !col.is_draft(id)) {
-        match col.tree_status(id) {
-            Status::Clean => clean += 1,
-            Status::Dirty => dirty += 1,
+/// Under the project's name: how many segments are verified, need playing and changed, and agent drafts.
+fn summary(ui: &mut egui::Ui, col: &Project, standings: &HashMap<String, (Standing, &'static str)>) {
+    let (mut verified, mut needs_play, mut changed) = (0, 0, 0);
+    for (_, (st, _)) in standings.iter().filter(|(id, _)| !col.is_draft(id)) {
+        match st {
+            Standing::Verified => verified += 1,
+            Standing::NeedsPlay(_) => needs_play += 1,
+            Standing::Changed => changed += 1,
         }
     }
     ui.horizontal(|ui| {
-        for (n, s) in [(clean, Status::Clean), (dirty, Status::Dirty)] {
-            status_dot(ui, s);
-            ui.label(RichText::new(format!("{n} {}", s.label())).color(status_color(s)).small());
+        let verified_st = Standing::Verified;
+        standing_dot(ui, verified_st);
+        ui.label(RichText::new(format!("{verified} verified")).color(standing_color(verified_st)).small());
+        if needs_play > 0 {
+            let st = Standing::NeedsPlay(Why::Unrecorded);
+            standing_dot(ui, st);
+            ui.label(RichText::new(format!("{needs_play} need{} play", if needs_play == 1 { "s" } else { "" })).color(standing_color(st)).small())
+                .on_hover_text(t::NEEDS_PLAY_COUNT_TIP);
         }
-        if flagged > 0 {
-            ui.label(RichText::new(format!("! {flagged} changed ending{}", if flagged == 1 { "" } else { "s" })).color(CHANGED).small())
-                .on_hover_text(t::UNSAVED_SEGMENTS_WHOSE_END_HASH_TIP);
+        if changed > 0 {
+            ui.label(RichText::new(format!("! {changed} changed")).color(CHANGED).small())
+                .on_hover_text(t::CHANGED_COUNT_TIP);
         }
         if !col.drafts.is_empty() {
             ui.label(RichText::new(format!("{} agent drafts", col.drafts.len())).color(DRAFT).small());
@@ -486,11 +484,12 @@ fn filter_bar(ui: &mut egui::Ui, col: &Project, side: &mut SideState) -> Option<
 }
 
 /// What a row shows on hover.
-fn row_hover(ui: &mut egui::Ui, r: &dj_core::format::Segment, id: &str, st: Status, edited: bool, is_draft: bool) {
+fn row_hover(ui: &mut egui::Ui, r: &dj_core::format::Segment, id: &str, status: &str, edited: bool, is_draft: bool) {
     let frames = r.frames().unwrap_or(0);
     ui.label(RichText::new(r.title()).strong());
     ui.label(format!("id {id}"));
-    ui.label(format!("{frames} frames, status {}", st.label()));
+    ui.label(format!("{frames} frames"));
+    ui.label(status);
     let tags: Vec<&str> = r.get("tags").map(|t| t.split_whitespace().collect()).unwrap_or_default();
     if !tags.is_empty() {
         ui.label(format!("tags: {}", tags.join(", ")));
@@ -583,8 +582,8 @@ fn row_menu(ui: &mut egui::Ui, col: &Project, id: &str, m: &RowMenu) -> Option<(
     }
     ui.separator();
     if ui
-        .add_enabled(m.db_on, egui::Button::new(t::CLEAN_THIS_AND_BELOW))
-        .on_hover_text(t::CLEAN_THIS_AND_BELOW_TIP)
+        .add_enabled(m.db_on, egui::Button::new(t::VERIFY_THIS_AND_BELOW))
+        .on_hover_text(t::VERIFY_THIS_AND_BELOW_TIP)
         .on_disabled_hover_text(t::NEEDS_THE_LOCAL_DATABASE_TIP)
         .clicked()
     {

@@ -19,6 +19,7 @@ impl App {
         self.duplicate_window(ctx);
         self.snapshot_warning_window(ctx);
         self.delete_window(ctx);
+        self.trim_window(ctx);
         self.move_dialog_ui(ctx);
         self.join_chain_window(ctx);
         self.join_window(ctx);
@@ -90,26 +91,26 @@ impl App {
                 let s = |n: usize| if n == 1 { "" } else { "s" };
                 match &ask {
                     SaveAsk::Dirty(n) => {
-                        ui.label(RichText::new(format!("{n} segment{} would be saved dirty.", s(*n))).strong());
-                        ui.label(t::DIRTY_SEGMENTS_ARE_UNRECORDED_NO);
+                        ui.label(RichText::new(format!("{n} segment{} would be saved still needing play.", s(*n))).strong());
+                        ui.label(t::SEGMENTS_THAT_NEED_PLAYING_NOTE);
                     }
                     SaveAsk::AfterClean { changed, dirty, failed } => {
                         if let Some(e) = failed {
-                            ui.label(RichText::new(format!("Cleaning didn't finish: {e}")).strong().color(Color32::from_rgb(240, 160, 60)));
+                            ui.label(RichText::new(format!("Verifying didn't finish: {e}")).strong().color(Color32::from_rgb(240, 160, 60)));
                         }
                         if *changed > 0 {
                             ui.label(RichText::new(format!("{changed} ending{} changed (marked ! in the tree).", s(*changed))).strong());
                             ui.label(t::REVIEW_THEM_BEFORE_SAVING_SAVING);
                         }
                         if *dirty > 0 {
-                            ui.label(format!("{dirty} segment{} would still be saved dirty.", s(*dirty)));
+                            ui.label(format!("{dirty} segment{} would still be saved needing play.", s(*dirty)));
                         }
                     }
                 }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| match &ask {
                     SaveAsk::Dirty(_) => {
-                        clean = ui.button(t::CLEAN_THEN_SAVE).clicked();
+                        clean = ui.button(t::VERIFY_THEN_SAVE).clicked();
                         save = ui.button(t::SAVE_ANYWAY).clicked();
                         close = ui.button(t::CANCEL).clicked();
                     }
@@ -265,6 +266,50 @@ impl App {
             } else if cancel || !open {
                 self.dlg.delete = None;
             }
+        }
+    }
+
+    /// Trim to playhead: the warning when lines or children come after the playhead.
+    fn trim_window(&mut self, ctx: &egui::Context) {
+        let Some((id, keep)) = self.dlg.trim.clone() else { return };
+        let Some((title, frames)) = self.col.as_ref().and_then(|c| c.segments.get(&id)).map(|r| (r.title().to_string(), r.frames().unwrap_or(0))) else {
+            self.dlg.trim = None;
+            return;
+        };
+        let (inputs, markers, children) = self.trim_losses(&id, keep);
+        let n = |count: usize, one: &str, many: &str| format!("{count} {}", if count == 1 { one } else { many });
+        let warn = Color32::from_rgb(240, 160, 60);
+        let (mut open, mut confirm, mut cancel) = (true, false, false);
+        egui::Window::new(t::TRIM_TITLE).open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
+            ui.label(RichText::new(format!("Trim \"{title}\" from {frames} frames to {keep}?")).strong());
+            if inputs + markers > 0 {
+                let mut what = vec![];
+                if inputs > 0 {
+                    what.push(n(inputs, "input line", "input lines"));
+                }
+                if markers > 0 {
+                    what.push(n(markers, "event or screenshot", "events and screenshots"));
+                }
+                ui.label(RichText::new(format!("This removes {} after the playhead.", what.join(" and "))).color(warn));
+            }
+            if children > 0 {
+                ui.label(RichText::new(format!("{} would start from an earlier frame: {} and everything below need playing again.", n(children, "child segment", "child segments"), if children == 1 { "it" } else { "they" })).color(warn));
+            }
+            ui.label("Undo brings the frames back.");
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                confirm = ui.button(t::TRIM).clicked();
+                cancel = ui.button(t::CANCEL).clicked();
+            });
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                cancel = true;
+            }
+        });
+        if confirm {
+            self.dlg.trim = None;
+            self.trim(&id, keep);
+        } else if cancel || !open {
+            self.dlg.trim = None;
         }
     }
 

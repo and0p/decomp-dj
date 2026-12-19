@@ -52,4 +52,4 @@ flag: `config.toml` names it, `mesen-s_libretro`, and dj finds it in `build/core
 
 The ROM isn't committed (`config.toml` pins its sha256); `build-rom.sh` gives the same
 bytes with the same ca65. Another version of cc65 could give another ROM: rebuild, update
-`[rom] sha256`, and re-record with `dj clean --accept`.
+`[rom] sha256`, and re-record with `dj verify --accept`.

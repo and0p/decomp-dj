@@ -197,10 +197,10 @@ impl App {
         if !open {
             self.pad.open = false;
         }
-        // Recording in real time, the pad is a stick being held: its position goes into the
+        // Recording while it plays, the pad is a stick being held: its position goes into the
         // frames as they play (`StickPad::record`), while it is dragged or, with Hold on,
         // until it is moved again. Nothing is written to the frame shown, so play goes on.
-        let recording = self.rec.recording && self.playing && !self.rec.cfg.frame_by_frame && editable;
+        let recording = self.rec.recording && self.playing && editable;
         if recording {
             if let (Some(pos), true) = (set, self.pad.hold) {
                 self.pad.held = Some(pos);

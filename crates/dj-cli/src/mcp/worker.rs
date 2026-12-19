@@ -290,6 +290,8 @@ impl Worker {
         let mut best_distance: Option<i64> = None;
         let mut met = false;
         let col = &self.col;
+        let counts_ticks = col.config.tick.is_some();
+        let tick0 = if counts_ticks { s.core.tick_count() } else { None };
         let t = self.tape.as_mut().unwrap();
         let start_cursor = t.cursor;
         let deadline = self.deadline;
@@ -308,7 +310,8 @@ impl Worker {
                 t.last_shot = Some((t.cursor, fr));
             }
             if let Some(c) = cond {
-                let mut env = SessionEnv { s, frame: t.cursor - start_cursor, core: &col.config.core.name };
+                let tick = tick0.and_then(|t0| s.core.tick_count().map(|t| t.saturating_sub(t0)));
+                let mut env = SessionEnv { s, frame: t.cursor - start_cursor, tick, core: &col.config.core.name };
                 for (o, r) in observed.iter_mut().zip(&refs) {
                     let v = r.eval(&mut env)?;
                     o.first.get_or_insert(v);
@@ -342,7 +345,8 @@ impl Worker {
             }
         }
         let new = self.new_coverage();
-        Ok(RunOut { frames_run: ran, met, observed, best_distance, new_offsets: new })
+        let ticks_run = tick0.and_then(|t0| self.s.as_mut().and_then(|s| s.core.tick_count()).map(|t| t.saturating_sub(t0)));
+        Ok(RunOut { frames_run: ran, ticks_run, met, observed, best_distance, new_offsets: new })
     }
 
     /// PRG offsets that ran as opcodes and weren't known before; they become known.
@@ -368,6 +372,9 @@ impl Worker {
         let mut v = self.where_am_i()?;
         let o = v.as_object_mut().unwrap();
         o.insert("frames_run".into(), json!(r.frames_run));
+        if let Some(t) = r.ticks_run {
+            o.insert("ticks_run".into(), json!(t));
+        }
         if stopped_for_cond {
             o.insert("condition_met".into(), json!(r.met));
             if !r.observed.is_empty() {
@@ -415,7 +422,7 @@ impl Worker {
         let Some(list) = a.get("watch").and_then(|w| w.as_array()).filter(|l| !l.is_empty()) else { return Ok(v) };
         let mut out = serde_json::Map::new();
         let s = self.s.as_mut().ok_or_else(|| anyhow!("no session"))?;
-        let mut env = SessionEnv { s, frame: 0, core: &self.col.config.core.name };
+        let mut env = SessionEnv { s, frame: 0, tick: None, core: &self.col.config.core.name };
         for pair in list {
             let (Some(name), Some(text)) = (pair.get(0).and_then(|x| x.as_str()), pair.get(1).and_then(|x| x.as_str())) else { bail!("internal: watch entries are [name, expression]") };
             let e = Expr::parse(text).with_context(|| format!("watch `{name}`"))?;
@@ -821,6 +828,8 @@ fn calls_in(steps: &[crate::trace::Step], step_frame: &[u64], target: i64, regio
 
 struct RunOut {
     frames_run: u64,
+    /// Logic ticks the call ran, when the project counts them.
+    ticks_run: Option<u64>,
     met: bool,
     observed: Vec<Observed>,
     best_distance: Option<i64>,
@@ -838,6 +847,8 @@ struct Observed {
 struct SessionEnv<'a> {
     s: &'a mut Session,
     frame: u64,
+    /// Logic ticks since the call started, when the project counts them.
+    tick: Option<u64>,
     /// The project's core, for how it stores memory.
     core: &'a str,
 }
@@ -852,6 +863,9 @@ impl Env for SessionEnv<'_> {
     }
     fn frame(&self) -> u64 {
         self.frame
+    }
+    fn tick(&self) -> Option<u64> {
+        self.tick
     }
     fn layout(&self, region: &str) -> dj_core::condition::Layout {
         dj_core::platform::ram_layout(self.core, region)

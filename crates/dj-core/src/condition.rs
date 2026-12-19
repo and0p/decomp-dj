@@ -7,6 +7,7 @@
 //! u16(RAM:0x10) > 1000          a value in the console's byte order: u8 s8 u16 s16 u32 s32 f32
 //! ran(PRG:0x1F3A)               that ROM byte ran as an opcode since the call started
 //! frame >= 300                  frames since the call started
+//! tick >= 12                    game logic ticks since the call started (the project's [tick])
 //! RAM:0x44 == 2 && !(RAM:0x45 & 0x80)
 //! ```
 //!
@@ -27,6 +28,7 @@ pub enum Expr {
     Mem { region: String, addr: u64, kind: Option<Kind> },
     Ran { region: String, offset: u64 },
     Frame,
+    Tick,
     Not(Box<Expr>),
     Neg(Box<Expr>),
     Bin(Op, Box<Expr>, Box<Expr>),
@@ -117,6 +119,10 @@ pub trait Env {
     fn byte(&mut self, region: &str, addr: u64) -> Result<u8>;
     fn ran(&mut self, region: &str, offset: u64) -> bool;
     fn frame(&self) -> u64;
+    /// Logic ticks since the call started; None when the project counts none.
+    fn tick(&self) -> Option<u64> {
+        None
+    }
     /// How the core stores `region`, for typed reads.
     fn layout(&self, _region: &str) -> Layout {
         Layout::BYTES_LE
@@ -158,6 +164,7 @@ impl Expr {
             }
             Expr::Ran { region, offset } => env.ran(region, *offset) as i64,
             Expr::Frame => env.frame() as i64,
+            Expr::Tick => env.tick().ok_or_else(|| anyhow!("`tick` needs the project to count logic ticks: a [tick] section in config.toml (docs/config.md)"))? as i64,
             Expr::Not(e) => (e.eval(env)? == 0) as i64,
             Expr::Neg(e) => -e.eval(env)?,
             Expr::Bin(op, a, b) => {
@@ -225,6 +232,16 @@ impl Expr {
         }
     }
 
+    /// Whether the expression uses `tick`.
+    pub fn uses_tick(&self) -> bool {
+        match self {
+            Expr::Tick => true,
+            Expr::Not(e) | Expr::Neg(e) => e.uses_tick(),
+            Expr::Bin(_, a, b) => a.uses_tick() || b.uses_tick(),
+            _ => false,
+        }
+    }
+
     /// Whether the expression uses `ran(...)`.
     pub fn uses_ran(&self) -> bool {
         let mut v = vec![];
@@ -239,6 +256,7 @@ impl Expr {
             Expr::Mem { region, addr, kind: Some(k) } => format!("{}({region}:{addr:#x})", k.name()),
             Expr::Ran { region, offset } => format!("ran({region}:{offset:#x})"),
             Expr::Frame => "frame".into(),
+            Expr::Tick => "tick".into(),
             Expr::Not(e) => format!("!{}", e.text()),
             Expr::Neg(e) => format!("-{}", e.text()),
             Expr::Bin(op, a, b) => {
@@ -391,6 +409,9 @@ impl Parser {
         if lower == "frame" {
             return Ok(Expr::Frame);
         }
+        if lower == "tick" {
+            return Ok(Expr::Tick);
+        }
         let kind = Kind::from_name(&lower);
         if lower == "ran" || kind.is_some() {
             self.expect("(")?;
@@ -476,6 +497,8 @@ mod tests {
         assert_eq!(t("s8(RAM:0x4) == -128 && u8(RAM:4) == 128", &mut e), 1);
         assert_eq!(Expr::parse("s32(RAM:0x10) > 3").unwrap().text(), "(s32(RAM:0x10) > 3)");
         assert!(Expr::parse("u64(RAM:0)").is_err());
+        // No ticks counted: an error that says how to get them.
+        assert!(Expr::parse("tick >= 2").unwrap().eval(&mut e).unwrap_err().to_string().contains("[tick]"));
     }
 
     /// The N64's RDRAM as Mupen64Plus keeps it: 32-bit words in the host's byte order.

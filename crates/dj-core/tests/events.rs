@@ -60,7 +60,7 @@ fn project(c: &Cores, extra: &str, segments: &[(&str, &str)]) -> Project {
     let (base, ev, nw) = (p(&c.base), p(&c.events), p(&c.no_write));
     let entry = |name: &str, path: &str, options: &str| format!("[[compare]]\nname = \"{name}\"\npath = \"{path}\"\n{}", if options.is_empty() { String::new() } else { format!("[compare.options]\n{options}\n") });
     let config = format!(
-        "format = 1\nname = \"t\"\n[rom]\nsha256 = \"\"\npath = \"rom.bin\"\n[core]\nname = \"testcore\"\nbuild = \"testcore 1\"\npath = \"{base}\"\n[hash]\nregions = [\"RAM\"]\n{extra}\n{}{}{}{}{}{}{}{}{}",
+        "format = 2\nname = \"t\"\n[rom]\nsha256 = \"\"\npath = \"rom.bin\"\n[core]\nname = \"testcore\"\nbuild = \"testcore 1\"\npath = \"{base}\"\n[hash]\nregions = [\"RAM\"]\n{extra}\n{}{}{}{}{}{}{}{}{}",
         entry("frame", &ev, ""),
         entry("tick", &ev, "testcore_judge = \"tick\""),
         entry("copy", &ev, "testcore_judge = \"copy\""),
@@ -562,6 +562,58 @@ fn pre_roll() {
     assert_eq!(f.at, "tick_end", "where the core said it");
     assert_eq!(span.passed, 0);
     drop(cmp);
+    drop(s);
+    let _ = std::fs::remove_dir_all(&c.tmp);
+}
+
+/// What a play writes to the local database: without coverage in a project that tracks
+/// none (no coverage.toml), and with coverage or snapshots left out (the GUI's Track
+/// coverage while playing and Store snapshots while playing).
+#[test]
+fn a_play_can_leave_out_coverage_or_snapshots() {
+    let _slots = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(c) = cores("skip") else { return eprintln!("skipped: no C compiler") };
+    let mut col = project(&c, "[cache]\ndiff_every = 10\npreviews = \"off\"", &[]);
+    let mut s = Session::open_with(&col, &col.root.join("rom.bin"), &c.base, true).unwrap();
+    let count = |s: &Session, table: &str| -> i64 { s.cache.as_ref().unwrap().conn().query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0)).unwrap() };
+    let counts = |s: &Session| (count(s, "contents"), count(s, "frames"), count(s, "coverage"), count(s, "first_hits"));
+    let play = |s: &mut Session, col: &Project, skip_coverage: bool, skip_snapshots: bool| {
+        let at = s.enter_segment(col, "seg").unwrap();
+        s.play(col, "seg", at, &PlayOptions { record: true, skip_coverage, skip_snapshots, ..Default::default() }).unwrap()
+    };
+
+    // Neither, and snapshots alone: the play isn't a content.
+    assert!(!col.coverage_on());
+    let bare = play(&mut s, &col, true, true);
+    assert_eq!(counts(&s), (0, 0, 0, 0));
+    let snaps = play(&mut s, &col, true, false);
+    assert_eq!(snaps.end_hash, bare.end_hash);
+    assert_eq!(counts(&s), (0, 4, 0, 0), "frames 0, 10, 20 and 30");
+
+    // A project with no coverage.toml: a content, with no coverage gathered.
+    play(&mut s, &col, false, true);
+    assert_eq!(counts(&s), (1, 4, 0, 0));
+    let stored = |s: &Session| s.cache.as_ref().unwrap().conn().query_row("SELECT has_coverage FROM contents", [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(stored(&s), 0);
+
+    // With one, the next play gathers it for the content that is there.
+    assert!(col.write_coverage_file().unwrap());
+    let cov = play(&mut s, &col, false, true);
+    assert_eq!(cov.end_hash, bare.end_hash);
+    let (contents, frames, coverage, hits) = counts(&s);
+    assert!((contents, frames, stored(&s)) == (1, 4, 1) && coverage > 0 && hits > 0, "{:?}", counts(&s));
+
+    // Played again, with or without coverage: what is stored stays.
+    play(&mut s, &col, false, false);
+    play(&mut s, &col, true, false);
+    assert_eq!((counts(&s), stored(&s)), ((1, 4, coverage, hits), 1));
+
+    // `regions` names the connector's regions to gather: one it doesn't have gathers none.
+    std::fs::write(col.root.join("coverage.toml"), "regions = [\"NOWHERE\"]\n").unwrap();
+    let col = Project::open(&col.root).unwrap();
+    s.cache.as_ref().unwrap().conn().execute_batch("DELETE FROM contents; DELETE FROM coverage; DELETE FROM first_hits").unwrap();
+    play(&mut s, &col, false, false);
+    assert_eq!(counts(&s), (1, 4, 0, 0));
     drop(s);
     let _ = std::fs::remove_dir_all(&c.tmp);
 }

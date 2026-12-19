@@ -1,0 +1,14 @@
+{
+  "name": "decomp-dj-openrouter-scripts",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "balance": "node --env-file-if-exists=../../.env balance.mjs",
+    "chat": "node --env-file-if-exists=../../.env chat.mjs",
+    "bot": "node --env-file-if-exists=../../.env bot.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@openrouter/sdk": "^1.5.226"
+  }
+}

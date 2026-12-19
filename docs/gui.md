@@ -16,24 +16,32 @@ The ROM and core come from the project's `.local/local.toml` (written by the CLI
 
 | Area | What it holds | Details |
 | --- | --- | --- |
-| Left sidebar | Tabs for **Segments**, **Markers** and **Functions**, with the coverage map below them and its own tabs: **Hide**, **Combined**, **Coverage** and **Parity**. On the map, blue is unreachable code and data from [annotations.toml](config.md#annotationstoml); hovering a square shows each entry's `why`. The colour key sits under the map. With no symbol map, the Functions tab says how to add one and has **Add symbol map…** ([coverage.md](coverage.md#in-the-gui)). | Below, and [coverage.md](coverage.md#in-the-gui) |
+| Left sidebar | Tabs for **Segments**, **Markers** and **Functions**, with, in a project that tracks coverage ([coverage.md](coverage.md#turning-it-on)), the coverage map below them and its own tabs: **Hide**, **Combined**, **Coverage** and **Parity**. On the map, blue is unreachable code and data from [coverage.toml](config.md#coveragetoml); hovering a square shows each entry's `why`. The colour key sits under the map. With no symbol map, the Functions tab says how to add one and has **Add symbol map…** ([coverage.md](coverage.md#in-the-gui)). | Below, and [coverage.md](coverage.md#in-the-gui) |
 | Top | The emulator picture, with the transport bar below it | [Transport](#transport) |
 | Bottom | The piano roll and marker lane | [editing.md](editing.md#piano-roll) |
-| Bottom edge | The status bar: messages on the left; the unsaved count, the core and the MCP state (off, or agent sessions running, following, sharing) on the right. Long seeks, loads and cleans show a progress bar there. | |
+| Bottom edge | The status bar: messages on the left; the unsaved count, the core and the MCP state (off, or agent sessions running, following, sharing) on the right. Long seeks, loads and verifies show a progress bar there. | |
 
 ## Segments tab
 
-The segment tree. Dots show clean (green) and dirty (orange); anything under a dirty
-segment is dirty too ([playback.md](playback.md#clean-and-dirty)). A **!** after the dot
-means the segment's ending changed since it was last saved: playing or cleaning recorded a
-different end hash. Save keeps it; undo takes it back. The header counts clean and dirty
-segments and changed endings.
-Unsaved segments (edited here, or an agent's draft) are yellow italics until saved. A draft an agent session still has open is light blue: it is the agent's, so it is read-only here, Save leaves it a draft, and cleaning and playing don't record into it. Right-click > **Take over** asks the session to let go (it closes the session at its next call, keeping the draft), and the draft becomes yours to edit and save.
-Segment files changed by other tools (an agent saving a draft, `dj clean`, an editor) are
+The segment tree. Each segment has one dot for its status ([playback.md](playback.md#status)):
+
+- **Green:** verified. Its recorded hashes hold, and this machine has played its current
+  content in full, ending as recorded.
+- **Gray ring:** needs play. Hover it for the reason (no end hash yet, its parent's end
+  changed, a segment above it needs play first, or this machine hasn't played it in full)
+  and what to do; anything under a segment that needs play needs play too.
+- **Coral, with a !:** changed. Playing or verifying recorded an end hash that differs from
+  the saved one (Save keeps it; undo takes it back), or the last full pass on this
+  machine ended differently from what is recorded (play it to its end to record what it reaches
+  now).
+
+The header counts each. With the local database off (Project > Use the local database),
+green means only that the recorded hashes hold.
+Unsaved segments (edited here, or an agent's draft) are yellow italics until saved. A draft an agent session still has open is light blue: it is the agent's, so it is read-only here, Save leaves it a draft, and verifying and playing don't record into it. Right-click > **Take over** asks the session to let go (it closes the session at its next call, keeping the draft), and the draft becomes yours to edit and save.
+Segment files changed by other tools (an agent saving a draft, `dj verify`, an editor) are
 picked up within a second; one
-with unsaved edits here keeps them, with a warning, since saving would overwrite the file. A blue **db** after a segment's length
-means its current content is in the local database, and "+N" is how many instructions
-only that segment runs.
+with unsaved edits here keeps them, with a warning, since saving would overwrite the file. "+N" after a segment's length is how many
+instructions only that segment runs.
 
 With MCP > Enable MCP on, drafts written by an AI agent ([mcp.md](mcp.md#drafts)) appear
 as unsaved segments, marked `agent` (and the session that has them open). Like any unsaved
@@ -42,7 +50,7 @@ they add. File > Save moves them into `segments/` with any edits you made, excep
 still open in an agent session; Delete removes one (its file goes when you save). Right-click
 a draft that is open in a session to follow it.
 
-- Click a segment to go to it; double-click to play it. Right-click for the [segment editing menu](editing.md#segment-editing) and **Clean this and below**.
+- Click a segment to go to it; double-click to play it. Right-click for the [segment editing menu](editing.md#segment-editing) and **Verify this and below**.
 - The filter box at the top matches titles, id prefixes and tags, and shows each match with the path down to it (the path is dimmed). `#tag` matches only segments with exactly that tag. The **#** button beside it lists every tag with its count (click one to filter by it) and has **Show what's below the matches**, which also shows every segment below each match. Right-click a tagged segment for **Filter by tag**. Tags are set in a segment's Properties (space-separated, any segment, roots included).
 - Indentation only steps in where a segment has more than one child. An only child stays in its parent's column, joined to it by a short line, so a long chain stays one column however deep it goes. The third icon (a stepped tree) switches to indenting every level, which reads better for small trees. The two icons before it collapse or expand every segment; Collapse all keeps the focused segment open.
 - **Sticky segments**: the tree remembers the deepest segment you've been in. Going back up its chain highlights the chain above the selection, and the segments below it that lead back to the deepest one are highlighted faintly with faded titles. Next and the end button follow those even where a segment has several children. Selecting a segment off that chain starts a new one.
@@ -69,30 +77,31 @@ Below the picture, left to right:
 - **⏭** (end) goes to the last frame; pressed again at the end, it goes on into a child segment, carrying straight on from the current state: the sticky segment, or the only child, or, with several, it opens the list. The ▾ beside it lists every child at any time (faint when there is only one). At the end of a segment with no children it is off.
 - The **end-of-segment dropdown** picks what playback does at the end of a segment. **Stop** stops. **Loop** plays the segment again from frame 0. **Next** (the default) carries on into the sticky segment or the only child, saved or not, unless an agent session has it open. **List** carries on down the segment list in tree order (whether folded or filtered out) to the end of the list, or to the end of the focused branch, so playing a root segment in List mode plays the whole tree. Each option has a tooltip. Below them, **Stop at a changed ending** (off by default) pauses at the end of a segment whose end hash just came out different from its saved file (**!**), before the segments below replay, so the edit can be undone; play again to go on. It stops only at the first one in a run, not at every segment below it.
 - The **record button** (a red circle) turns [record mode](#recording) on and off; the ▾ beside it holds the recording options.
-- Speed: a dropdown of 0.1×, 0.25×, 0.5×, 1×, 2×, 4×, 8× and MAX, with − and + beside it.
-- Reaching a segment's last frame [records its hashes](playback.md#recording-hashes) as an unsaved change. A pass that runs from frame 0 to the end without a jump or an edit also fills the local database, as cleaning does: snapshots, previews, coverage and first hits. A pass broken by a jump or an edit keeps the snapshots it took. The label beside the transport says the segment's status.
+- Speed: a dropdown of 0.1×, 0.25×, 0.5×, 1×, 2×, 4×, 8× and MAX, with − and + beside it. The - and = keys do the same (+ too, where a keyboard has it unshifted), also while recording, and so do Play slower and Play faster in the Emulation menu.
+- Reaching a segment's last frame [records its hashes](playback.md#recording-hashes) as an unsaved change. A pass that runs from frame 0 to the end without a jump or an edit also fills the local database, as verifying does: snapshots, previews, coverage and first hits. A pass broken by a jump or an edit keeps the snapshots it took. The label beside the transport says the segment's status.
 
 ## Recording
 
 Record mode writes what you hold on the keyboard into the piano roll. It is a mode you switch on and off with the record button (or Escape to stop), separate from playing or paused: switching it on doesn't start playback. While it is on, the button is red with a white circle, the transport and the roll's ruler are tinted red and the picture has a red frame. It is off on an agent's read-only draft.
 
-**Keys.** File > Keyboard mapping… (also in the ▾ menu) sets a key for each button of the controller being recorded (listed by the core's or the project's names for them, with libretro's in brackets), and the two recording keys, Commit (frame by frame only) and Rewind. Click a key, then press the new one. The defaults are WASD for the d-pad, J = B, K = A, U = Select, I = Start, Space = Commit and Backspace = Rewind; X, Y, L and R have no key until you give them one. **Sticks:** below the buttons the dialog lists the four directions of each stick the controller has (by the project's names for them where it has any, such as the N64's C buttons). A key on a direction pushes the stick all the way that way while it is held, and two keys on one stick give a diagonal; with both keys of one axis held, right and down win. A stick with a key on it records like a button: with Overwrite all inputs on, a frame recorded with the key up lets the stick go on that frame. A stick with no key keeps whatever values it has. The keys are saved per machine in `[keyboard]` in `.local/local.toml`. While recording, these keys go to the game: the GUI's own shortcuts that only make sense when not recording (stepping, Home, End, E, Enter, the roll's Delete) are off, and Stop recording (Escape), play/pause in real time, and the Ctrl/Cmd shortcuts such as undo and save stay live ([Keyboard](#keyboard)).
+**Keys.** File > Keyboard mapping… (also in the ▾ menu) sets a key for each button of the controller being recorded (listed by the core's or the project's names for them, with libretro's in brackets), and the two recording keys, Commit and Rewind. Click a key, then press the new one. The defaults are WASD for the d-pad, J = B, K = A, U = Select, I = Start, Enter = Commit and Backspace = Rewind; X, Y, L and R have no key until you give them one. **Sticks:** below the buttons the dialog lists the four directions of each stick the controller has (by the project's names for them where it has any, such as the N64's C buttons). A key on a direction pushes the stick all the way that way while it is held, and two keys on one stick give a diagonal; with both keys of one axis held, right and down win. A stick with a key on it records like a button: with Overwrite all inputs on, a frame recorded with the key up lets the stick go on that frame. A stick with no key keeps whatever values it has. The keys are saved per machine in `[keyboard]` in `.local/local.toml`. While recording, these keys go to the game: the GUI's own shortcuts that only make sense when not recording (Home, End, E, renaming, the roll's Delete) are off, and Stop recording (Escape), play/pause, stepping, the speed keys and the Ctrl/Cmd shortcuts such as undo and save stay live ([Keyboard](#keyboard)).
 
 **Options** (the ▾ beside the record button, saved in `[record]` in `.local/local.toml`):
 
 | Option | Default | What it does |
 | --- | --- | --- |
-| Frame by frame | off | Off (real time): Space plays and pauses, and every frame played records what is held, at the selected speed. On: Space is Commit, below |
 | Rewind clears inputs | off | Rewind also clears the input on each frame it leaves. Shift+Rewind does the opposite of this setting |
 | Overwrite all inputs | on | Each recorded frame clears every controller's input on that frame, so only what you hold is left. Off: held buttons are only added and nothing is released, to record player 2 over player 1, say |
 | Extend segment | off | Recording past the last frame makes the segment longer. Off: playback pauses at the end and record mode stays on |
 | Controller | player 1 | The controller the keys drive |
 
-**Frame by frame.** Commit writes the buttons held to the next frame and steps to it; held, it keeps committing at the playback speed after a short delay (0.1× is there for this). Rewind steps back one frame without changing anything, unless it clears (above); held, it keeps going back.
+There is one way of recording, with two ways to move through the frames, and you can go from one to the other at any frame:
 
-**Rewind in real time.** Rewind works the same way while recording in real time: it pauses, steps back one frame (or keeps going back at the playback speed while held), clearing as it goes if set, and when it is let go recording carries on forward from there if it was playing.
+**Playing.** Space plays and pauses as it does with record off, and every frame played records what is held, at the selected speed. A tap starts or stops playback, and holding Space plays until you let go.
 
-**Undo and hashes.** One recording pass is one undo step: from Record on to off in real time (a rewind starts a new step), or one press or hold of Commit or Rewind frame by frame. Recording is an edit like any other: the segment loses its end hash and later checkpoints, and turns dirty until it is played to its end. Playback isn't paused for it ([return to the edit](editing.md#return-to-the-edit) doesn't apply while recording).
+**A frame at a time.** Commit (Enter) writes the buttons held to the next frame and steps to it, whether playback was running or not; held, it keeps committing at the playback speed after a short delay (0.1× is there for this). Rewind (Backspace) steps back one frame without changing anything, unless it clears (above); held, it keeps going back. Both leave playback paused: after a rewind nothing is recorded over until you say how to go on, with Commit for exact frames or with Space to play on, slower if you like (the - key). The left and right arrow keys step without recording, over frames that are already right.
+
+**Undo and hashes.** One recording pass is one undo step: the frames played from Record on until it goes off or until Commit, Rewind or a step back (pausing and playing on stays in the same step), or one press or hold of Commit or Rewind. Recording is an edit like any other: the segment loses its end hash and later checkpoints, and needs play until it is played to its end. Playback isn't paused for it ([return to the edit](editing.md#return-to-the-edit) doesn't apply while recording).
 
 ## Keyboard
 
@@ -104,20 +113,22 @@ Every key the GUI acts on is in one keymap (`crates/dj-gui/src/keys.rs`): the ke
 
 | Live | Actions |
 | --- | --- |
-| Always | Save (Ctrl/Cmd+S), Undo (Ctrl/Cmd+Z), Redo (Ctrl/Cmd+Shift+Z, Ctrl/Cmd+Y), Cut, Copy, Paste at play cursor (Ctrl/Cmd+X, C, V), Select every press (Ctrl/Cmd+A) |
-| Not recording, or recording in real time | Play / pause (Space) |
-| Not recording | Step forward and back (Right and Left), Go to start (Home), Go to end (End), Add event at playhead (E), Add RAM write at playhead (no key), Rename the selected segment (Enter, F2); with presses selected in the piano roll, Delete the selected presses (Delete, Backspace), Clear the selection (Escape), Move them up or down a row (Alt+Up, Alt+Down) |
+| Always | Save (Ctrl/Cmd+S), Undo (Ctrl/Cmd+Z), Redo (Ctrl/Cmd+Shift+Z, Ctrl/Cmd+Y), Cut, Copy, Paste at play cursor (Ctrl/Cmd+X, C, V), Select every press (Ctrl/Cmd+A), Play / pause (Space), Step forward and back (Right and Left), Play slower and faster (- and =) |
+| Not recording | Go to start (Home), Go to end (End), Add event at playhead (E), Add RAM write at playhead (no key), Trim to playhead (no key), Rename the selected segment (Enter, F2); with presses selected in the piano roll, Delete the selected presses (Delete, Backspace), Clear the selection (Escape), Move them up or down a row (Alt+Up, Alt+Down) |
 | Recording | Stop recording (Escape) |
 
-While recording, a key that plays the game (an input's key, Rewind, and Commit frame by frame) is the game's: a shortcut on that key without Ctrl/Cmd or Alt doesn't run. Recording in real time, the Commit key (Space unless you change it) plays and pauses like Play / pause: a tap starts or stops playback, and holding it plays until you let go. A held key repeats only the actions that should (stepping, moving presses, undo and redo), so holding Space never flicks between play and pause. Shortcuts with more modifiers are matched first, so Ctrl/Cmd+Shift+Z is Redo, not Undo.
+While recording, a key that plays the game (an input's key, Commit or Rewind) is the game's: a shortcut on that key without Ctrl/Cmd or Alt doesn't run. Play / pause and Commit are both live while recording, so they never share a key: giving one the other's key takes it from the other, and a `commit` that `local.toml` has on Play / pause's key (as dj wrote it when one key did both, an option choosing which) is read as Enter. Recording, a tap of Play / pause's key starts or stops playback, and holding it plays until you let go. A held key repeats only the actions that should (stepping, moving presses, undo and redo), so holding Space never flicks between play and pause. Shortcuts with more modifiers are matched first, so Ctrl/Cmd+Shift+Z is Redo, not Undo.
 
 **Shortcuts** in Project settings lists every action with its shortcuts. Click one and press the keys to change it (with Ctrl/Cmd, Alt or Shift held, they are part of it), **x** takes it off, and **+** adds another. A shortcut given to one action leaves any action that had it; a key can be both a shortcut and an input's key, and a **!** beside a shortcut says recording takes that key for the game. **Default shortcuts** puts them all back. The menus and the transport's tooltips show each action's first shortcut. Only the shortcuts that differ from dj's are saved, in `[keyboard.shortcuts]` in `.local/local.toml` ([config.md](config.md#locallocaltoml)). Escape and Enter in a dialog (close it, confirm a field) aren't actions and can't be changed.
 
-## Light playback
+## What playing stores
 
-**Emulation > Light playback** is for a core that only just keeps up with real time (the N64's, which runs an interpreter). Normally, playing a segment here is also a recording pass: every frame's coverage is gathered, and now and then a state is hashed and stored in the local database, which costs a little each frame and a pause when a state is stored. With Light playback on, playing and recording inputs skip both, and the coverage map doesn't light up as code runs.
+Playing a segment here is also a pass that fills the local database, in two parts, each with a tick in the Emulation menu. Both are on unless you turn them off, and turning one off is for a core that only just keeps up with real time (the N64's, which runs an interpreter).
 
-Hashes are still reached and recorded, so a segment still becomes clean by being played, snapshots for stepping back are still kept in memory, and a segment's end state is still stored for the segments below it. What isn't filled in is coverage, previews and the database's snapshots inside a segment: **Clean** fills those in whatever this is set to, and so does playing with it off. The tick is kept for this machine (`[gui] light_playback` in `.local/local.toml`), and is also on the Local page of Project settings. Turning it on or off while a segment plays holds from the frame shown.
+- **Track coverage while playing** (only in a project that tracks coverage, [coverage.md](coverage.md#turning-it-on)): every frame's coverage is gathered, the coverage map lights up as code runs, and at the end of the segment its coverage goes into the database. That costs a little each frame and a pause at the end of the segment the first time its content is played. Off, none of it happens.
+- **Store snapshots while playing**: now and then a state is hashed and stored in the database, with a preview picture where `[cache]` asks for one, which is a pause each time. Off, they aren't stored.
+
+Hashes are still reached and recorded with both off, snapshots for stepping back are still kept in memory, and a segment's end state is still stored for the segments below it. In a project that tracks coverage, a segment played with Track coverage while playing off has no full pass stored, so the tree goes on showing that it needs play ("not played here"), and its hover text says to verify it. **Verify all segments** fills in what was left out whatever these are set to, and so does playing with them on. The ticks are kept for this machine (`[gui] track_coverage` and `[gui] store_snapshots` in `.local/local.toml`), and are also on the Local page of Project settings. Changing one while a segment plays holds from the frame shown.
 
 ## Comparison cores
 
@@ -139,7 +150,7 @@ transport.
   over its picture). Drag the divider between them to resize; double-click it for an even
   split.
 - Each frame the baseline runs, the comparison core runs the same frame with the same input
-  lines, on saved, unsaved and dirty segments alike. After a jump the comparison core is
+  lines, on saved and unsaved segments alike, whatever their status. After a jump the comparison core is
   synced to the baseline before the next frame shown ([connectors.md](connectors.md#comparison-cores)):
   when you're paused, the frame shown is re-run so both pictures show it. **Sync now** tries
   again after a failed sync (in the menu, also after a stop at a failure).
@@ -233,11 +244,11 @@ decomp's CI can run it after each build ([ci.md](ci.md)).
 
 | Menu | Holds |
 | --- | --- |
-| File | New project… ([below](#new-project)), Open project…, Save (Ctrl/Cmd+S): writes every unsaved segment and moves drafts into `segments/`; when that would leave segments dirty it offers **Clean, then save** or **Save anyway**. Clean, then save saves at once only if the clean changed no ending; otherwise it stops with the changed endings marked **!** and offers **Save**, **Save anyway** or **Review first**, so nothing unreviewed is saved without asking. Save selected segment (writes only that segment's file), Revert selected segment (drops only its unsaved changes and puts back its file; undo brings them back), Reload all from disk (every segment, dropping all unsaved edits), Options… (not yet: GUI preferences), Keyboard mapping… ([below](#recording)), Quit. With unsaved edits, Open, Reload all and Quit (also the window's close button) ask first: **Save and …**, **Discard and …** or **Cancel**. Drafts nobody edited here don't count: they stay in `.local/drafts/`. |
+| File | New project… ([below](#new-project)), Open project…, Save (Ctrl/Cmd+S): writes every unsaved segment and moves drafts into `segments/`; when that would save segments that need play it offers **Verify, then save** or **Save anyway**. Verify, then save saves at once only if the verify changed no ending; otherwise it stops with the changed endings marked **!** and offers **Save**, **Save anyway** or **Review first**, so nothing unreviewed is saved without asking. Save selected segment (writes only that segment's file), Revert selected segment (drops only its unsaved changes and puts back its file; undo brings them back), Reload all from disk (every segment, dropping all unsaved edits), Options… (not yet: GUI preferences), Keyboard mapping… ([below](#recording)), Quit. With unsaved edits, Open, Reload all and Quit (also the window's close button) ask first: **Save and …**, **Discard and …** or **Cancel**. Drafts nobody edited here don't count: they stay in `.local/drafts/`. |
 | Edit | Undo, Redo, Cut, Copy, Paste at play cursor ([editing.md](editing.md#undo-cut-copy-and-paste)), Select all (Ctrl/Cmd+A: every press in the piano roll), Drag to draw inputs (off to begin with; [editing.md](editing.md#piano-roll)); then the segment edits, Add event at playhead (E) and Add RAM write at playhead ([editing.md](editing.md#markers)) |
 | View | Zoom in, Zoom out, Follow playhead, Return to the edit ([editing.md](editing.md#return-to-the-edit)), Show every joypad button, Stick pad ([editing.md](editing.md#stick-axes)), Debug console ([below](#debug-console)) |
-| Project | Clean all segments, Replay everything, Use the local database ([database.md](database.md#in-the-gui)), Set ROM…, Set core…, Project settings… ([below](#project-settings)) |
-| Emulation | Play/pause, step, go to start or end, Export save RAM, New root segment from this save ([editing.md](editing.md#a-root-from-a-save-file)), Light playback ([below](#light-playback)), Snapshot memory |
+| Project | Verify all segments, Replay everything, Use the local database ([database.md](database.md#in-the-gui)), Track code coverage ([coverage.md](coverage.md#turning-it-on)), Set ROM…, Set core…, Project settings… ([below](#project-settings)) |
+| Emulation | Play/pause, step, go to start or end, Export save RAM, New root segment from this save ([editing.md](editing.md#a-root-from-a-save-file)), Track coverage while playing and Store snapshots while playing ([below](#what-playing-stores)), Snapshot memory |
 | Compare | Comparison core, Run, Sync now, Check parity, Re-run old failures or Stop re-running ([above](#comparison-cores)) |
 | MCP | Enable MCP (off by default), Show agent drafts, follow an agent session, Stop following, Share my view with agents ([mcp.md](mcp.md#the-gui)) |
 
@@ -273,7 +284,7 @@ Once the ROM and the core are chosen, dj-gui loads the core with the ROM and sho
 | This machine column | The value in `.local/local.toml`, which wins on this machine. It shows "inherit" until it is given a value of its own (what it inherits is in the Project cell beside it); emptying it goes back to inheriting |
 | Local | Near the end: the settings that are this machine's own, under the headings App, Recording and Agents. They have no Project column, and an empty cell names the default: "default (off)". (If `config.toml` does set one of them, the column shows under that heading.) |
 | A dot on a cell | The cell is changed and not saved. Hover for what the file has; click to put it back. The section's name carries the same mark with a count |
-| "pinned" beside a setting | Pinned: every segment's hashes were recorded with it (the ROM's hash, the core's build, what is hashed, the tick). Its mark is the warning colour, and the window says how many changes turn every segment dirty |
+| "pinned" beside a setting | Pinned: every segment's hashes were recorded with it (the ROM's hash, the core's build, what is hashed, the tick). Its mark is the warning colour, and the window says how many changes mean every segment needs play again |
 | `#` beside a cell | The setting's comment in that file: the `#` lines directly above it. Bold when there is one (hover to read it); click to edit it under the table. A setting the file doesn't have can't carry one |
 | `#` beside a section's name | The comment above that section's table in `config.toml` |
 | Lists (`hash.regions`) | One chip per name: click a chip to remove it, type a name and press Enter to add one |
@@ -309,7 +320,7 @@ A list is saved entry by entry: an entry that didn't change stays as written, an
 | A greyed name | The files set the option, but this core doesn't read it |
 | `#` | The option's comment, as for any setting |
 
-Every option is pinned: changing one turns every segment dirty. When the core isn't loaded (no ROM or core set), only the options the files set are listed, as text. Search finds an option by its name.
+Every option is pinned: changing one means every segment needs play again. When the core isn't loaded (no ROM or core set), only the options the files set are listed, as text. Search finds an option by its name.
 
 **Comparison cores** (`[[compare]]`) has a section that opens per core, its name on the line that stays. Entries are shared by name across the two files, so each key has a Project cell and a This machine cell, as the plain settings do: `path` (with **Browse**, which sets this machine's), `content`, `sync`, `preroll`, `options`, `build` and `sha256` ([config.md](config.md#compare-optional-repeatable)). `content` is typed: `true`, `false`, or the path of a file. `options` are the core's own; this machine's are added to the project's. When that comparison core is loaded (Compare > Comparison core) as the settings open, each of its options is a row with a menu of the values the core takes in each file's cell, as on the Core options page; otherwise they are added as `NAME=value` and removed with a click. A core can also be this machine's alone, all of it in `local.toml` with nothing in the project: **Add for this machine only** makes one, and the **In the project** tick on an entry's line says which it is (cleared, the Project cells are greyed out; clearing it on a core the project has takes the entry out of `config.toml` on Save). Renaming or removing an entry does so in both files. A key the window has no cell for is kept, and the section names it.
 
@@ -318,7 +329,7 @@ Every option is pinned: changing one turns every segment dirty. When the core is
 - A process holds one core at a time, so the check lets go of the open project's core; **Cancel** loads it again. Unsaved edits aren't touched: opening the new project asks about them as Open project… does.
 - If the core dj suggests isn't on this machine, the form names the script that builds it.
 - Core options and a core build id of your own are `dj init`'s flags (`--option`, `--core-build`), or edit `config.toml` afterwards.
-- New project… waits while a job (cleaning, a parity check) is running.
+- New project… waits while a job (verifying, a parity check) is running.
 
 ## Debug console
 

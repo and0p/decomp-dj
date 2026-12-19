@@ -123,6 +123,10 @@ pub(crate) enum Cmd {
         /// where it is: config.toml names it by its path from the project folder
         #[arg(long)]
         symbols: Option<PathBuf>,
+        /// Track code coverage: make the project's coverage.toml (a symbol map does too).
+        /// Without it the project gathers and shows none; `dj coverage on` adds it later
+        #[arg(long)]
+        coverage: bool,
         /// Don't make a first root segment (60 frames from power-on, titled "Power-on")
         #[arg(long)]
         no_segment: bool,
@@ -167,7 +171,8 @@ pub(crate) enum Cmd {
         #[command(flatten)]
         core: CoreArgs,
     },
-    /// Show the segment tree with clean and dirty marks (no emulation)
+    /// Show the segment tree with each segment's status: verified, needs play (and why) or
+    /// changed (no emulation)
     Status,
     /// Import a BizHawk TAS movie (.bk2) as a new root segment, and print its id
     ImportTas {
@@ -203,7 +208,7 @@ pub(crate) enum Cmd {
     },
     /// Play segments (every one, or those chosen, with the segments above them) and compare
     /// their hashes with the recorded ones; fails when one differs. Writes no file: `dj
-    /// clean` records hashes
+    /// verify` records hashes
     Check {
         #[command(flatten)]
         core: CoreArgs,
@@ -222,7 +227,7 @@ pub(crate) enum Cmd {
         /// With --screenshots: also these frames of each segment (counted from its start)
         #[arg(long, value_delimiter = ',', requires = "screenshots")]
         shot: Vec<u64>,
-        /// Also fail on a segment with no recorded hashes ("new": never cleaned), as CI
+        /// Also fail on a segment with no recorded hashes ("new": never verified), as CI
         /// should: it proves nothing
         #[arg(long)]
         strict: bool,
@@ -231,11 +236,13 @@ pub(crate) enum Cmd {
         #[arg(long, value_name = "FILE")]
         junit: Option<PathBuf>,
     },
-    /// Play, top down, the segments that aren't clean or whose content isn't in the local
-    /// database, and write the hashes they reach into their files (as Clean all segments does
-    /// in dj-gui, which leaves them unsaved instead). A changed ending is listed, not written,
-    /// and the command fails, unless --accept
-    Clean {
+    /// Play, top down, the segments that aren't verified (their recorded hashes don't hold,
+    /// or this machine hasn't played them in full), and record the hashes they reach in
+    /// segments.lock (as Verify all segments does in dj-gui, which leaves them unsaved
+    /// instead). A changed ending is listed, not written, and the command fails, unless
+    /// --accept. (`dj clean` is the earlier name, and still works.)
+    #[command(alias = "clean")]
+    Verify {
         #[command(flatten)]
         core: CoreArgs,
         /// Only this segment (id or unique prefix)
@@ -263,7 +270,7 @@ pub(crate) enum Cmd {
         #[command(flatten)]
         query: QueryArgs,
     },
-    /// Coverage of the current, clean, saved segments: the headline numbers, and what was
+    /// Coverage of the saved, verified segments: the headline numbers, and what was
     /// left out
     Summary {
         /// Also each segment's own share, and the smallest set of segments that keeps all
@@ -321,9 +328,19 @@ pub(crate) enum Cmd {
         #[command(flatten)]
         core: CoreArgs,
     },
-    /// Rewrite every segment file in this dj's format (the first line, older field names) and
-    /// record this dj in config.toml. What the segments play doesn't change
+    /// Rewrite every segment file in this dj's format (the first line, older field names),
+    /// move a format 1 project's recorded hashes from its segment files to segments.lock,
+    /// record this dj in config.toml, and write coverage.toml for a project from before it
+    /// whose coverage is on (it has symbol maps or annotations.toml, whose entries it
+    /// takes). It never turns coverage on. What the segments play doesn't change, and
+    /// nothing needs playing again
     Upgrade,
+    /// Whether the project tracks code coverage, or turn that on or off. On writes
+    /// coverage.toml; the segments then need a `dj verify` to gather it. Off removes it
+    Coverage {
+        #[command(subcommand)]
+        cmd: Option<CoverageCmd>,
+    },
     /// List what each controller's inputs are called: the core's names, and the project's
     /// labels over them ([[ports]] labels and hide in config.toml)
     Controls {
@@ -367,7 +384,7 @@ pub(crate) enum Cmd {
         #[command(subcommand)]
         cmd: CacheCmd,
     },
-    /// List annotations.toml's entries, and check them against the coverage
+    /// List the annotations in coverage.toml, and check them against the coverage
     Annotations {
         #[command(flatten)]
         rom: RomArg,
@@ -391,7 +408,7 @@ pub(crate) enum ParityCmd {
         /// Check segments again even if they were checked with this build
         #[arg(long)]
         again: bool,
-        /// Also check segments that aren't clean
+        /// Also check segments whose recorded hashes don't hold (they need playing)
         #[arg(long)]
         dirty: bool,
         /// Print JSON instead of text
@@ -493,8 +510,8 @@ pub(crate) enum CacheCmd {
         force: bool,
     },
     /// Fill the local database: play the segments whose content isn't stored yet, top down,
-    /// and write no file. Unlike `dj clean` it records no hashes, so it plays segments that
-    /// aren't clean too, from wherever they start now
+    /// and write no file. Unlike `dj verify` it records no hashes, so it plays segments that
+    /// need playing too, from wherever they start now
     Fill {
         #[command(flatten)]
         core: CoreArgs,
@@ -524,7 +541,7 @@ pub(crate) enum CacheCmd {
         out: PathBuf,
     },
     /// Store states written by `dj cache export`, checked by hash: each is loaded into the
-    /// core and kept only if its state hash is a clean segment's recorded end hash. Exits 1
+    /// core and kept only if its state hash is the recorded end hash of a segment whose hashes hold. Exits 1
     /// when one is refused
     Seed {
         /// State files, or folders of them
@@ -548,4 +565,12 @@ pub(crate) enum BlobCmd {
         #[arg(value_name = "NAME")]
         name: String,
     },
+}
+
+#[derive(Subcommand, Clone, Copy)]
+pub(crate) enum CoverageCmd {
+    /// Write coverage.toml: coverage is gathered as segments play, stored and shown
+    On,
+    /// Remove coverage.toml: no coverage is gathered or shown (what is stored stays)
+    Off,
 }

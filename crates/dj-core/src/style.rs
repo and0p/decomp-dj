@@ -41,8 +41,8 @@ pub fn stderr_on() -> bool {
 /// The tone of a verdict word, as the commands print them.
 pub fn tone_of(verdict: &str) -> Tone {
     match verdict.trim() {
-        "ok" | "passed" | "cleaned" | "recorded" | "cleared" | "done" => Tone::Good,
-        "FAILED" | "failed" | "changed" | "dirty" | "crashed" | "hung" | "blocked" | "mismatch" | "earlier" | "refused" => Tone::Bad,
+        "ok" | "passed" | "cleaned" | "rechecked" | "recorded" | "cleared" | "done" => Tone::Good,
+        "FAILED" | "failed" | "changed" | "dirty" | "stale" | "crashed" | "hung" | "blocked" | "mismatch" | "earlier" | "refused" => Tone::Bad,
         "new" | "skipped" | "gone" | "stored" => Tone::Note,
         _ => Tone::Plain,
     }

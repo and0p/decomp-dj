@@ -344,7 +344,7 @@ pub fn load_symbols(root: &Path, cfg: &crate::project::SymbolsConfig, rom: Optio
     Ok(funcs)
 }
 
-/// Every function of every `[[symbols]]` map, with annotations.toml's `[[function]]`
+/// Every function of every `[[symbols]]` map, with coverage.toml's `[[function]]`
 /// entries applied, each with where its region's bytes start in the ROM file (the
 /// connector's `file_offset` when recorded, else the map's `rom_header`). Where two maps describe
 /// the same bytes of a region, the first one listed wins.

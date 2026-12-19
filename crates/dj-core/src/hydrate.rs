@@ -86,7 +86,7 @@ impl Hydrator {
     /// `show_every` > 0 captures every Nth frame's video for display.
     pub fn step(&mut self, s: &mut Session, col: &mut Project, budget: Duration, show_every: u64) -> Result<Vec<HydrateEvent>> {
         if s.cache.is_none() {
-            bail!("hydration needs the local database");
+            bail!("verifying needs the local database");
         }
         let t0 = Instant::now();
         let mut out = vec![];
@@ -149,7 +149,9 @@ impl Hydrator {
                     },
                 };
                 let key = s.content_key(col, &id, &start)?;
-                let mut known = if self.force { None } else { s.cache.as_ref().unwrap().content(&key)? };
+                // Stored without its coverage (played while the project had none): played
+                // again now that it has.
+                let mut known = if self.force { None } else { s.cache.as_ref().unwrap().content(&key)?.filter(|row| row.coverage || !col.coverage_on()) };
                 // Cleaning a segment whose stored pass ends differently: play it, since a
                 // changed ending needs the checkpoint hashes the database doesn't keep.
                 if self.verify && known.as_ref().is_some_and(|row| col.segments[&id].get("end-hash").is_some_and(|e| e != row.end_hash)) {
@@ -399,7 +401,7 @@ mod tests {
         let devices = crate::player::devices_at_start(&col, "b").unwrap();
         let body = crate::cache::body_hash(&col.segments["b"], &devices).unwrap();
         let key = crate::cache::content_key("setup", "A1", &body);
-        let row = crate::cache::ContentRow { key, segment_id: "b".into(), start_hash: "A1".into(), end_hash: "B".into(), body, frames: 10, ticks: None };
+        let row = crate::cache::ContentRow { key, segment_id: "b".into(), start_hash: "A1".into(), end_hash: "B".into(), body, frames: 10, ticks: None, coverage: true };
         c.record(&row, &Default::default()).unwrap();
         assert_eq!(record_from_cache(&mut col, &c, &none).unwrap(), vec![("b".to_string(), "cleaned")]);
         assert_eq!(col.tree_status("b"), Status::Clean);
@@ -414,7 +416,7 @@ mod tests {
         let devices = crate::player::devices_at_start(&col, "b").unwrap();
         let body = crate::cache::body_hash(&col.segments["b"], &devices).unwrap();
         let key = crate::cache::content_key("setup", "A1", &body);
-        let row = crate::cache::ContentRow { key, segment_id: "b".into(), start_hash: "A1".into(), end_hash: "B2".into(), body, frames: 10, ticks: None };
+        let row = crate::cache::ContentRow { key, segment_id: "b".into(), start_hash: "A1".into(), end_hash: "B2".into(), body, frames: 10, ticks: None, coverage: true };
         c.record(&row, &Default::default()).unwrap();
         assert!(record_from_cache(&mut col, &c, &std::collections::HashSet::new()).unwrap().is_empty());
         assert_eq!(col.tree_status("b"), Status::Dirty);

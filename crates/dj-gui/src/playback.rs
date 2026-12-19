@@ -2,7 +2,7 @@
 
 use crate::strings as t;
 use crate::widgets::col_title;
-use crate::{App, egui_ctx, EndMode, Job, Playback, PlayState, SNAP_EVERY, SPEEDS, start_pass, trim_snapshots};
+use crate::{App, egui_ctx, EndMode, Job, Playback, PlayState, SNAP_EVERY, SPEEDS, start_pass, Stores, trim_snapshots};
 use anyhow::{anyhow, Result};
 use dj_core::project::Project;
 use dj_core::parity::Checked;
@@ -56,18 +56,26 @@ impl App {
         }
     }
 
-    /// Emulation > Light playback: kept in this machine's local.toml. The pass under way
-    /// is ended either way (what it stored so far is kept), so the change holds from the
-    /// frame shown; coverage counts again from here when it is turned off.
-    pub(crate) fn set_light_playback(&mut self, on: bool) {
+    /// Emulation > Track coverage while playing and Store snapshots while playing: kept in
+    /// this machine's local.toml. The pass under way is ended either way (the snapshots it
+    /// stored so far are kept), so the change holds from the frame shown; coverage counts
+    /// again from here when it is turned on.
+    pub(crate) fn set_stores(&mut self, stores: Stores) {
         let Some(col) = &self.col else { return };
         let mut local = col.load_local().unwrap_or_default();
-        local.gui.get_or_insert_with(Default::default).light_playback = on.then_some(true);
+        let gui = local.gui.get_or_insert_with(Default::default);
+        // On is what a file that says nothing means. Both are written from what is shown,
+        // so the older key that meant both goes.
+        if col.coverage_on() {
+            gui.track_coverage = (!stores.coverage).then_some(false);
+        }
+        gui.store_snapshots = (!stores.snapshots).then_some(false);
+        gui.light_playback = None;
         if let Err(e) = col.save_local(&local) {
             self.error(e);
             return;
         }
-        self.play.light = on;
+        self.play.stores = stores;
         if let (Some(s), Some(pb)) = (&mut self.session, &mut self.pb) {
             if let Some(rec) = pb.rec.take() {
                 if let Err(e) = s.keep_snapshots(rec) {
@@ -85,8 +93,8 @@ impl App {
         let r = &col.segments[id];
         let frames = r.frames().unwrap_or(0);
         let checkpoints = r.checkpoints().unwrap_or_default().into_iter().collect();
-        self.play.light = crate::light_playback(col);
-        let rec = start_pass(s, col, id, start_frame, !self.play.light)?;
+        self.play.stores = Stores::of(col);
+        let rec = start_pass(s, col, id, start_frame, self.play.stores)?;
         let snap = s.snapshot()?;
         let start_hash = rec.start_hash.clone();
         // Keep the start state in the database too, so the next visit starts here directly.
@@ -267,13 +275,23 @@ impl App {
         if frame.is_some() {
             pb.picture_stale = false;
         }
-        let mut recorded = false;
+        let (mut recorded, mut new_snapshots) = (false, false);
         if pb.ran == pb.frames {
             if let Some(rec) = pb.rec.take() {
                 // A whole pass from frame 0: write it to the database (the end state too,
                 // where every child starts).
-                pb.end_hash = Some(s.finish(col, rec)?.end_hash);
-                recorded = s.cache.is_some() && !self.play.light;
+                let before = s.cache.as_ref().and_then(|c| c.content(&rec.key).ok().flatten());
+                let end = s.finish(col, rec)?.end_hash;
+                // A replay of content the database has, known to be this segment's: nothing
+                // the tree's marks or the coverage report show has changed, and rebuilding
+                // them is a pause at the end of every replay.
+                let same = before.is_some_and(|row| row.end_hash == end && (row.coverage || !col.coverage_on())) && matches!(self.local.get(&pb.id), Some(dj_core::project::LocalPass::Stored | dj_core::project::LocalPass::Differs));
+                recorded = s.cache.is_some() && self.play.stores.coverage && !same;
+                // The pass's snapshots are stored whether or not it is a content (without
+                // coverage it isn't one), and a replay of stored content may have taken one
+                // the database didn't have: at a marker added since.
+                new_snapshots = s.cache.is_some() && self.play.stores.snapshots;
+                pb.end_hash = Some(end);
             } else {
                 let h = s.state_hash(col)?;
                 // The end state is where every child starts: keep it in the database.
@@ -299,6 +317,8 @@ impl App {
         }
         if recorded {
             self.refresh_stored();
+        }
+        if recorded || new_snapshots {
             self.refresh_pass_frames();
         }
         if self.cmp.rerun.is_some() {
@@ -429,7 +449,7 @@ impl App {
                 }
                 if k == 0 {
                     // Back at the start: record a new pass.
-                    pb.rec = Some(start_pass(s, col, &id, pb.start_frame, !self.play.light)?);
+                    pb.rec = Some(start_pass(s, col, &id, pb.start_frame, self.play.stores)?);
                 } else {
                     s.restore_inputs(col, &id, k)?;
                 }
@@ -457,6 +477,12 @@ impl App {
 
     pub(crate) fn step_by(&mut self, delta: i64) {
         self.playing = false;
+        // Stepping writes nothing, recording or not. Back while recording, what is recorded
+        // from there is another take: its own undo step, as after a rewind.
+        if delta < 0 && self.rec.recording {
+            self.rec.pass = false;
+            self.rec.live = false;
+        }
         if delta < 0 && self.cmp.run && self.cmp.core.is_some() {
             self.cmp.stepped_back = Some(egui_ctx().input(|i| i.time));
         }
@@ -530,8 +556,8 @@ impl App {
         // For "Stop at a changed ending": whether the segment had its ! before these frames.
         let changed_before = self.selected.as_deref().is_some_and(|id| self.ending_changed(id));
         let speed = SPEEDS[self.play.speed].0;
-        // Real-time recording: what is held now goes into every frame this tick plays.
-        let chord = if self.rec.recording && !self.rec.cfg.frame_by_frame { self.held_chord() } else { None };
+        // Recording: what is held now goes into every frame this tick plays.
+        let chord = if self.rec.recording { self.held_chord() } else { None };
         let res = if speed == 0.0 {
             // As fast as the core goes, drawing once per screen refresh.
             let t0 = std::time::Instant::now();
@@ -788,7 +814,7 @@ impl App {
                 }
             }
         }
-        let rec = start_pass(s, col, child, start_frame, !self.play.light)?;
+        let rec = start_pass(s, col, child, start_frame, self.play.stores)?;
         let start_hash = Some(rec.start_hash.clone());
         let snap = s.snapshot()?;
         let r = &col.segments[child];

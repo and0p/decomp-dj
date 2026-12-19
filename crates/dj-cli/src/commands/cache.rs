@@ -101,7 +101,7 @@ pub(crate) fn cache_export(dir: &Path, local: &Local, pick: parity_cmd::Pick, co
     let unclean: Vec<&String> = wanted.iter().filter(|x| col.segments[x.as_str()].parent().is_some_and(|p| col.tree_status(p) != Status::Clean)).collect();
     if !unclean.is_empty() {
         bail!(
-            "the start of {} isn't known: the segment above isn't clean (dj clean)",
+            "the start of {} isn't known: the segment above needs playing (dj verify)",
             unclean.iter().map(|x| format!("{} {}", &x[..8.min(x.len())], col.segments[x.as_str()].title())).collect::<Vec<_>>().join(", ")
         );
     }
@@ -114,7 +114,7 @@ pub(crate) fn cache_export(dir: &Path, local: &Local, pick: parity_cmd::Pick, co
         s.enter_segment(&col, x)?;
         let h = s.state_hash(&col)?;
         if h != expected {
-            bail!("{}: the state it starts from has hash {h}, but {} records {expected}: clean the project (dj clean)", &x[..8.min(x.len())], &parent[..8.min(parent.len())]);
+            bail!("{}: the state it starts from has hash {h}, but {} records {expected}: verify the project (dj verify)", &x[..8.min(x.len())], &parent[..8.min(parent.len())]);
         }
         let state = s.state_to_store()?;
         let p = out.join(format!("{h}.state"));
@@ -160,7 +160,7 @@ pub(crate) fn cache_seed(dir: &Path, local: &Local, paths: &[PathBuf]) -> Result
         }
         let h = s.state_hash(&col)?;
         let Some(ids) = ends.get(&h) else {
-            refused.push(format!("{}: its state hash {h} is no clean segment's end: from an older project, or another core build that plays differently", f.display()));
+            refused.push(format!("{}: its state hash {h} is not the recorded end of any segment whose hashes hold: from an older project, or another core build that plays differently", f.display()));
             continue;
         };
         let state = s.state_to_store()?;

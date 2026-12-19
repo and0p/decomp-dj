@@ -1,7 +1,7 @@
 //! Small widgets and painting helpers the panels share.
 
 use crate::strings as t;
-use dj_core::project::{Project, Status};
+use dj_core::project::{Project, Standing, Status};
 use dj_core::format::Command;
 use eframe::egui::{self, Color32, RichText};
 use std::collections::HashSet;
@@ -42,9 +42,29 @@ pub(crate) fn no_gaps(ui: &mut egui::Ui) {
     spacing.item_spacing.y = 0.0;
 }
 
-pub(crate) fn status_dot(ui: &mut egui::Ui, s: Status) -> egui::Response {
+/// The colours of a segment's status: green for verified, a quiet grey for one that needs
+/// playing (nothing to decide, only to play), and the changed-ending colour for the one
+/// status a person has to look at.
+pub(crate) fn standing_color(s: Standing) -> Color32 {
+    match s {
+        Standing::Verified => status_color(Status::Clean),
+        Standing::NeedsPlay(_) => Color32::from_rgb(150, 150, 150),
+        Standing::Changed => crate::CHANGED,
+    }
+}
+
+/// A segment's status as a dot: filled for verified and changed, a ring for one that needs
+/// playing, so the three differ in shape as well as colour.
+pub(crate) fn standing_dot(ui: &mut egui::Ui, s: Standing) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-    ui.painter().circle_filled(rect.center(), 4.0, status_color(s));
+    match s {
+        Standing::NeedsPlay(_) => {
+            ui.painter().circle_stroke(rect.center(), 3.4, egui::Stroke::new(1.4, standing_color(s)));
+        }
+        _ => {
+            ui.painter().circle_filled(rect.center(), 4.0, standing_color(s));
+        }
+    }
     resp
 }
 

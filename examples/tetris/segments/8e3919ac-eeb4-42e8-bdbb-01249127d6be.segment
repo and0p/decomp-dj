@@ -3,11 +3,6 @@ id: 8e3919ac-eeb4-42e8-bdbb-01249127d6be
 parent: 6000e1bf-5e57-45a8-9b04-9cd384f1d311
 title: Lose Game immediately and return to menu
 frames: 1140
-start-frame: 760
-start-hash: a15b1c7450e1cbe0b29283f476d10886
-checkpoint: 960 fd8e1b21ea487f137887edcfe13b0a19
-checkpoint: 1020 fb2a3bc7abfe0ab0c5ef16603909f124
-end-hash: d9d213cdafb6813ab44442278c66efbe
 ---
 1 P1 JOYPAD DOWN 1
 46 P1 JOYPAD DOWN 0

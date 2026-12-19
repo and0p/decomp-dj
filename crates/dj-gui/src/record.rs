@@ -39,8 +39,6 @@ pub fn button_name(id: u32) -> String {
 /// The options in the Record button's dropdown.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Settings {
-    /// Off: real time (Space is play/pause). On: Space commits one frame at a time.
-    pub frame_by_frame: bool,
     /// Rewind clears the input on each frame it leaves (Shift+rewind does the opposite).
     pub rewind_clears: bool,
     /// Each recorded frame clears every controller's input first. Off: held buttons are
@@ -54,7 +52,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { frame_by_frame: false, rewind_clears: false, overwrite: true, extend: false, port: 0 }
+        Settings { rewind_clears: false, overwrite: true, extend: false, port: 0 }
     }
 }
 
@@ -63,7 +61,6 @@ impl Settings {
         let d = Settings::default();
         let Some(r) = r else { return d };
         Settings {
-            frame_by_frame: r.frame_by_frame.unwrap_or(d.frame_by_frame),
             rewind_clears: r.rewind_clears.unwrap_or(d.rewind_clears),
             overwrite: r.overwrite.unwrap_or(d.overwrite),
             extend: r.extend.unwrap_or(d.extend),
@@ -72,7 +69,7 @@ impl Settings {
     }
 
     pub fn to_local(&self) -> RecordLocal {
-        RecordLocal { frame_by_frame: Some(self.frame_by_frame), rewind_clears: Some(self.rewind_clears), overwrite: Some(self.overwrite), extend: Some(self.extend), port: Some(self.port) }
+        RecordLocal { rewind_clears: Some(self.rewind_clears), overwrite: Some(self.overwrite), extend: Some(self.extend), port: Some(self.port) }
     }
 }
 

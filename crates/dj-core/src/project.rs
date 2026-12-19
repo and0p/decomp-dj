@@ -67,10 +67,30 @@ pub struct GuiLocal {
     /// "Don't show this again" on the warning before a snapshot is made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hide_snapshot_warning: Option<bool>,
-    /// Light playback: playing in the GUI doesn't gather coverage or store snapshots in
-    /// the database, for a core that only just keeps up (docs/gui.md#light-playback).
+    /// Emulation > Track coverage while playing: false, and playing in the GUI doesn't
+    /// gather coverage (docs/gui.md#what-playing-stores).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_coverage: Option<bool>,
+    /// Emulation > Store snapshots while playing: false, and playing in the GUI doesn't
+    /// store snapshots or previews in the database.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_snapshots: Option<bool>,
+    /// What both of those were before, the other way up: true is both of them false, for
+    /// a local.toml that says neither. Read only; the GUI takes it out when it writes them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub light_playback: Option<bool>,
+}
+
+impl GuiLocal {
+    /// Whether playing in the GUI gathers coverage.
+    pub fn tracks_coverage(&self) -> bool {
+        self.track_coverage.unwrap_or(self.light_playback != Some(true))
+    }
+
+    /// Whether playing in the GUI stores snapshots and previews in the database.
+    pub fn stores_snapshots(&self) -> bool {
+        self.store_snapshots.unwrap_or(self.light_playback != Some(true))
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -305,8 +325,11 @@ pub fn merge_toml(base: &mut toml::Table, top: toml::Table) {
     }
 }
 
-/// The project format this dj reads and writes (config.toml's `format`).
-pub const PROJECT_FORMAT: u32 = 1;
+/// The project format this dj writes (config.toml's `format`), and the newest it reads.
+/// Format 2 keeps the hashes that playing reached in segments.lock (`crate::lock`); format 1
+/// had them in each segment file's header, and is still read: the first thing dj saves to
+/// such a project brings it to format 2 (`Project::upgrade_layout`), as `dj upgrade` does.
+pub const PROJECT_FORMAT: u32 = 2;
 /// This dj's version.
 pub const DJ_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -316,8 +339,9 @@ pub fn version_tuple(v: &str) -> Vec<u64> {
     v.trim().split(['-', '+']).next().unwrap_or("").split('.').map(|p| p.parse().unwrap_or(0)).collect()
 }
 
-/// Settings dj knows at the top level of config.toml and .local/local.toml.
-const KNOWN_KEYS: [&str; 17] = ["format", "dj", "name", "rom", "core", "ports", "hash", "tick", "symbols", "cache", "compare", "decoders", "database", "max_memory_mb", "mcp", "keyboard", "record"];
+/// The project's settings at the top level of config.toml (`Config`'s). With `LOCAL_KEYS`,
+/// the machine's, these are every setting dj knows: either file may hold any of them.
+const PROJECT_KEYS: [&str; 12] = ["format", "dj", "name", "rom", "core", "ports", "hash", "tick", "symbols", "cache", "compare", "decoders"];
 
 /// Checks the project's settings before they're read: Err for a format this dj can't read
 /// (a newer one, naming what to do); warnings for a project a newer dj wrote, and for
@@ -337,7 +361,7 @@ pub fn check_versions(t: &toml::Table) -> Result<Vec<String>> {
     if let Some(w) = writer.filter(|w| version_tuple(w) > version_tuple(DJ_VERSION)) {
         warnings.push(format!("this project was last written by dj {w}, newer than this dj ({DJ_VERSION}): settings or features it added may be ignored"));
     }
-    let unknown: Vec<&str> = t.keys().map(String::as_str).filter(|k| !KNOWN_KEYS.contains(k)).collect();
+    let unknown: Vec<&str> = t.keys().map(String::as_str).filter(|k| !PROJECT_KEYS.contains(k) && !LOCAL_KEYS.contains(k)).collect();
     if !unknown.is_empty() {
         warnings.push(format!("config.toml or .local/local.toml has settings this dj doesn't know, which it ignores: {} (from a newer dj, or a typo?)", unknown.join(", ")));
     }
@@ -378,10 +402,11 @@ pub struct KeyboardLocal {
     /// Joypad button (B, Y, SELECT, START, UP, ...) to key.
     #[serde(default)]
     pub buttons: BTreeMap<String, String>,
-    /// Frame by frame: commits the held buttons to the frame and steps on (default Space).
+    /// Recording: writes the held buttons to the next frame and steps to it (default Enter).
+    /// Never Play / pause's key: read on that key, it is the default (the GUI's keymap).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
-    /// Frame by frame: steps back one frame (default Backspace).
+    /// Recording: steps back one frame (default Backspace).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rewind: Option<String>,
     /// `[keyboard.shortcuts]`: the GUI's actions whose shortcuts aren't dj's own, by name
@@ -394,8 +419,6 @@ pub struct KeyboardLocal {
 /// `[record]` in .local/local.toml: the Record dropdown's options.
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
 pub struct RecordLocal {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub frame_by_frame: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rewind_clears: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -418,6 +441,9 @@ pub struct Project {
     /// What opening the project found to warn about: written by a newer dj, settings this
     /// dj doesn't know (`check_versions`).
     pub warnings: Vec<String>,
+    /// The project's coverage settings (coverage.toml). None: it has no coverage, so none
+    /// is gathered, stored or shown (docs/coverage.md).
+    pub coverage: Option<crate::annotations::CoverageConfig>,
     /// The decoders this project uses: its `[[decoders]]` plugins, the built-in ones, and any
     /// its core exports (docs/decoders.md).
     pub decoders: crate::decode::Decoders,
@@ -441,6 +467,90 @@ impl Status {
         match self {
             Status::Clean => "clean",
             Status::Dirty => "dirty",
+        }
+    }
+}
+
+/// What the local database holds for a segment's current content (`cache::local_passes`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalPass {
+    /// A full pass that ended as the file's end hash says.
+    Stored,
+    /// A full pass that gathered no coverage, in a project that tracks coverage now.
+    NoCoverage,
+    /// A full pass that ended differently from the file's end hash.
+    Differs,
+    /// No full pass of this content.
+    Missing,
+}
+
+/// The one status tools show for a segment (docs/concepts.md, "Status"): has this machine
+/// played this exact content, and did it end as recorded? Worked out from `Status` (the
+/// hashes in the files) and `LocalPass` (the local database), never stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// Its recorded hashes hold, and this machine has a full pass of its current content
+    /// that ended as recorded. With no local database to ask: its recorded hashes hold.
+    Verified,
+    /// Nothing here says how it ends now. Playing it to its end settles it, whatever the reason.
+    NeedsPlay(Why),
+    /// A pass ended differently from what is recorded: the one status a person decides.
+    Changed,
+}
+
+/// Why a segment needs playing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// A segment above it needs playing first: its start can't be trusted until then.
+    Above,
+    /// No end hash: it is new, or was edited and not played to its end since.
+    Unrecorded,
+    /// Stale: it starts where its parent no longer ends.
+    ParentMoved,
+    /// Its hashes hold, but this machine has no full pass of its current content.
+    NotPlayedHere,
+    /// Its hashes hold and it was played here, but without the coverage the project tracks now.
+    NoCoverage,
+}
+
+impl Standing {
+    pub fn label(self) -> &'static str {
+        match self {
+            Standing::Verified => "verified",
+            Standing::NeedsPlay(_) => "needs play",
+            Standing::Changed => "changed",
+        }
+    }
+
+    /// The reason, for a segment that needs playing.
+    pub fn why(self) -> Option<Why> {
+        match self {
+            Standing::NeedsPlay(w) => Some(w),
+            _ => None,
+        }
+    }
+}
+
+impl Why {
+    /// A short name, for JSON and lists.
+    pub fn label(self) -> &'static str {
+        match self {
+            Why::Above => "waiting",
+            Why::Unrecorded => "unrecorded",
+            Why::ParentMoved => "stale",
+            Why::NotPlayedHere => "not played here",
+            Why::NoCoverage => "no coverage",
+        }
+    }
+
+    /// One sentence for a person.
+    pub fn sentence(self) -> &'static str {
+        match self {
+            Why::Above => "a segment above it needs playing first",
+            Why::Unrecorded => "no end hash is recorded yet (new, or edited since it last played to its end)",
+            Why::ParentMoved => "it starts where its parent no longer ends",
+            Why::NotPlayedHere => "its hashes are recorded, but this machine hasn't played it in full",
+            Why::NoCoverage => "it was played here before the project tracked coverage",
         }
     }
 }
@@ -511,9 +621,24 @@ impl Project {
                 segments.insert(id, r);
             }
         }
-        let mut c = Project { root: root.to_path_buf(), config, warnings, segments, paths, drafts: Default::default(), decoders: crate::decode::Decoders::built_in() };
+        let mut coverage = crate::annotations::CoverageConfig::load(root)?;
+        if coverage.is_none() && (root.join(crate::annotations::OLD_FILE).exists() || !config.symbols.is_empty()) {
+            // A project from before coverage.toml, which all had coverage.
+            coverage = Some(crate::annotations::CoverageConfig { legacy: true, ..Default::default() });
+            warnings.push(format!("this project has symbol maps or annotations.toml but no {0}, which is what turns coverage on now: it is on as before, and `dj upgrade` writes {0} (docs/coverage.md)", crate::annotations::FILE));
+        }
+        let mut c = Project { root: root.to_path_buf(), config, warnings, coverage, segments, paths, drafts: Default::default(), decoders: crate::decode::Decoders::built_in() };
         c.decoders = crate::decode::Decoders::load(&c)?;
         c.check_tree()?;
+        if c.keeps_lock() {
+            // What a play reached is in segments.lock. A header that has it too (a file
+            // from a format 1 project, or one written by hand) is not what dj goes by.
+            let in_headers: Vec<String> = c.segments.iter_mut().filter_map(|(id, r)| crate::lock::strip(r).then(|| id[..8.min(id.len())].to_string())).collect();
+            if !in_headers.is_empty() {
+                c.warnings.push(format!("{} segment file(s) have recorded hashes in their header ({}), which this project keeps in {} instead: they are ignored, and go when the segment is next saved", in_headers.len(), in_headers.join(", "), crate::lock::FILE));
+            }
+            crate::lock::Lock::load(root)?.apply(&c.config.ports, &mut c.segments)?;
+        }
         c.upgrade_blob_names()?;
         Ok(c)
     }
@@ -533,7 +658,11 @@ impl Project {
                     bail!("segment {id} has a parent loop");
                 }
                 seen.push(p);
-                cur = self.segments[p].parent();
+                // An ancestor missing further up: its child may not have had its turn above.
+                let Some(up) = self.segments.get(p) else {
+                    bail!("segment {} names parent {p}, which is not in segments/", seen[seen.len() - 2]);
+                };
+                cur = up.parent();
             }
             if r.parent().is_some() && (r.get("snapshot").is_some() || r.get("sram").is_some()) {
                 bail!("segment {id} has a parent, so it cannot also name `snapshot` or `sram` (only root segments start from blobs)");
@@ -544,6 +673,73 @@ impl Project {
 
     pub fn local_dir(&self) -> PathBuf {
         self.root.join(".local")
+    }
+
+    /// Whether the project has coverage (coverage.toml): gathered as segments play, kept
+    /// in the local database, and shown.
+    pub fn coverage_on(&self) -> bool {
+        self.coverage.is_some()
+    }
+
+    /// The connector's regions coverage is gathered of (coverage.toml's `regions`). Empty:
+    /// all it reports.
+    pub fn coverage_regions(&self) -> &[String] {
+        self.coverage.as_ref().map_or(&[], |c| c.regions.as_slice())
+    }
+
+    /// An error for a command that reads coverage, in a project that has none.
+    pub fn need_coverage(&self) -> Result<()> {
+        if self.coverage_on() {
+            return Ok(());
+        }
+        bail!("this project doesn't track coverage: it has no {0}. `dj coverage on` writes one; the segments then need a `dj verify` to gather it (docs/coverage.md)", crate::annotations::FILE)
+    }
+
+    /// Turns coverage on by writing coverage.toml, if the project has none: from
+    /// annotations.toml when it has one (whose entries it takes, the file then removed),
+    /// else with only the header. Returns whether it wrote the file.
+    pub fn write_coverage_file(&mut self) -> Result<bool> {
+        use crate::annotations::{CoverageConfig, FILE, HEADER, OLD_FILE};
+        let path = self.root.join(FILE);
+        if path.exists() {
+            return Ok(false);
+        }
+        let old = self.root.join(OLD_FILE);
+        if old.exists() {
+            let text = std::fs::read_to_string(&old).with_context(|| format!("reading {}", old.display()))?;
+            std::fs::write(&path, format!("{HEADER}\n{text}"))?;
+            match CoverageConfig::load(&self.root).and_then(|c| crate::annotations::Annotations::load(&self.root).map(|_| c)) {
+                Ok(c) => self.coverage = c,
+                Err(e) => {
+                    std::fs::remove_file(&path)?;
+                    return Err(e.context(format!("{OLD_FILE} didn't read as {FILE}, so it was left as it was")));
+                }
+            }
+            std::fs::remove_file(&old)?;
+        } else {
+            std::fs::write(&path, HEADER)?;
+            self.coverage = CoverageConfig::load(&self.root)?;
+        }
+        self.warnings.retain(|w| !w.contains("`dj upgrade` writes"));
+        Ok(true)
+    }
+
+    /// Turns coverage off: removes coverage.toml. Not for one with annotations in it, nor
+    /// for a project whose symbol maps or annotations.toml still turn it on.
+    pub fn remove_coverage_file(&mut self) -> Result<()> {
+        use crate::annotations::{Annotations, FILE, OLD_FILE};
+        if self.root.join(OLD_FILE).exists() || !self.config.symbols.is_empty() {
+            bail!("coverage is on while the project has symbol maps ([[symbols]] in config.toml) or {OLD_FILE}: take those out first");
+        }
+        let path = self.root.join(FILE);
+        if path.exists() {
+            if !Annotations::load(&self.root)?.is_empty() || self.coverage.as_ref().is_some_and(|c| !c.include.is_empty()) {
+                bail!("{FILE} has annotations in it: delete the file yourself if you mean to lose them");
+            }
+            std::fs::remove_file(&path)?;
+        }
+        self.coverage = None;
+        Ok(())
     }
 
     /// The machine-side settings in effect: config.toml's, with local.toml's on top.
@@ -606,6 +802,8 @@ impl Project {
                 match entry {
                     Ok(e) => {
                         self.config.symbols = c.symbols;
+                        // A symbol map is for coverage: the project tracks it from here on.
+                        self.write_coverage_file()?;
                         Ok(e)
                     }
                     Err(e) => {
@@ -741,6 +939,29 @@ impl Project {
         }
     }
 
+    /// The status to show for `id` (`Standing`). `local` is what the local database holds
+    /// for its current content, or None when there is no database to ask: then recorded
+    /// hashes that hold are all there is to go on, and the segment is verified.
+    pub fn standing(&self, id: &str, local: Option<LocalPass>) -> Standing {
+        if self.tree_status(id) == Status::Dirty {
+            let r = &self.segments[id];
+            let why = if r.parent().is_some_and(|p| self.tree_status(p) == Status::Dirty) {
+                Why::Above
+            } else if r.get("end-hash").is_none() {
+                Why::Unrecorded
+            } else {
+                Why::ParentMoved
+            };
+            return Standing::NeedsPlay(why);
+        }
+        match local {
+            None | Some(LocalPass::Stored) => Standing::Verified,
+            Some(LocalPass::Differs) => Standing::Changed,
+            Some(LocalPass::NoCoverage) => Standing::NeedsPlay(Why::NoCoverage),
+            Some(LocalPass::Missing) => Standing::NeedsPlay(Why::NotPlayedHere),
+        }
+    }
+
     pub fn drafts_dir(&self) -> PathBuf {
         self.root.join(".local").join("drafts")
     }
@@ -808,13 +1029,122 @@ impl Project {
         Ok(())
     }
 
+    /// Whether the project keeps recorded hashes in segments.lock (format 2 on), not in
+    /// each segment file's header (format 1).
+    pub fn keeps_lock(&self) -> bool {
+        self.config.format >= crate::lock::SINCE_PROJECT_FORMAT
+    }
+
+    /// Writes segment `id`: its file, and in `segments/` its line of segments.lock (what a
+    /// play of it reached is no part of its file). A draft's file, in `.local/drafts/`,
+    /// keeps everything in its header.
     pub fn save_segment(&mut self, id: &str) -> Result<()> {
         let path = self.paths.get(id).cloned().unwrap_or_else(|| self.root.join("segments").join(format!("{id}.{SEGMENT_EXT}")));
         std::fs::create_dir_all(path.parent().unwrap())?;
-        write_atomic(&path, &self.segments[id].to_text())?;
+        if path.starts_with(self.drafts_dir()) {
+            write_atomic(&path, &self.segments[id].to_text())?;
+        } else {
+            self.upgrade_layout()?;
+            write_atomic(&path, &crate::lock::file_text(&self.segments[id]))?;
+            crate::lock::Lock::update(&self.root, id, crate::lock::Entry::of(self, id)?)?;
+        }
         self.note_writer()?;
         self.paths.insert(id.to_string(), path);
         Ok(())
+    }
+
+    /// Brings a format 1 project to this dj's: the hashes in its segment files' headers move
+    /// to segments.lock, and config.toml says `format = 2`. It goes by what is saved, not
+    /// by what is in memory, so unsaved edits here change nothing in it. Returns whether
+    /// there was anything to do.
+    ///
+    /// The order makes any stop safe: with the lock written and the format still 1, the
+    /// headers are what counts and they are all there; once the format is 2 the lock is
+    /// whole, and a header not yet rewritten is ignored.
+    pub fn upgrade_layout(&mut self) -> Result<bool> {
+        if self.keeps_lock() {
+            return Ok(false);
+        }
+        let saved = Project::open(&self.root)?;
+        if saved.keeps_lock() {
+            // Another dj brought it over since this one opened it.
+            self.config.format = saved.config.format;
+            return Ok(false);
+        }
+        let mut lock = crate::lock::Lock::default();
+        for id in saved.segments.keys() {
+            lock.entries.extend(crate::lock::Entry::of(&saved, id)?);
+        }
+        lock.save(&self.root)?;
+        let mut file = crate::tomlfile::TomlFile::open(&self.root.join("config.toml"))?;
+        file.set(&["format"], &toml::Value::Integer(PROJECT_FORMAT as i64))?;
+        file.save()?;
+        self.config.format = PROJECT_FORMAT;
+        for (id, r) in &saved.segments {
+            let Some(path) = saved.paths.get(id) else { continue };
+            let text = crate::lock::file_text(r);
+            if std::fs::read_to_string(path).ok().as_deref() != Some(text.as_str()) {
+                write_atomic(path, &text)?;
+            }
+        }
+        crate::console::note("dj", &format!("this project is now in format {PROJECT_FORMAT}: the hashes of {} segment(s) moved from their files to {} (docs/segments.md)", lock.entries.len(), crate::lock::FILE));
+        Ok(true)
+    }
+
+    /// Segment `id` as it is saved: its file in `segments/`, with what segments.lock holds
+    /// for it. (A draft: its file.)
+    pub fn read_saved(&self, id: &str) -> Result<Segment> {
+        let path = self.paths.get(id).ok_or_else(|| anyhow!("{id} has no file yet"))?;
+        let mut r = Segment::load(path)?;
+        if self.keeps_lock() && !path.starts_with(self.drafts_dir()) {
+            crate::lock::strip(&mut r);
+            // Its line fits by what the file says it plays, below the parent the file names.
+            let parent = r.parent().filter(|p| self.segments.contains_key(*p));
+            let above = match parent {
+                Some(p) => self.chain(p)?,
+                None => vec![],
+            };
+            let digest = crate::lock::digest_of(&r, &crate::player::devices_after(self, &above)?)?;
+            let parent_end = parent.and_then(|p| self.segments[p].get("end-hash"));
+            let lock = crate::lock::Lock::load(&self.root)?;
+            if let Some(recorded) = lock.fitting_for(id, &digest, parent_end).map(|e| e.recorded.clone()) {
+                recorded.put(&mut r);
+            }
+        }
+        Ok(r)
+    }
+
+    /// Whether segment `id` is in memory exactly what is saved for it: nothing to save.
+    pub fn is_as_saved(&self, id: &str) -> bool {
+        let (Some(r), Ok(saved)) = (self.segments.get(id), self.read_saved(id)) else { return false };
+        crate::lock::same(r, &saved)
+    }
+
+    /// Every segment in `segments/` as it is saved now, with its file: what `open` would
+    /// load, for noticing what other tools changed. Err when a file doesn't read (it may be
+    /// half written).
+    pub fn saved_segments(&self) -> Result<BTreeMap<String, (PathBuf, Segment)>> {
+        let mut segments = BTreeMap::new();
+        let mut paths = BTreeMap::new();
+        if let Ok(rd) = std::fs::read_dir(self.root.join("segments")) {
+            for e in rd.flatten() {
+                let path = e.path();
+                if path.extension().and_then(|x| x.to_str()) != Some(SEGMENT_EXT) {
+                    continue;
+                }
+                let mut r = Segment::load(&path)?;
+                let Ok(id) = r.id().map(String::from) else { continue };
+                if self.keeps_lock() {
+                    crate::lock::strip(&mut r);
+                }
+                paths.insert(id.clone(), path);
+                segments.insert(id, r);
+            }
+        }
+        if self.keeps_lock() {
+            crate::lock::Lock::load(&self.root)?.apply(&self.config.ports, &mut segments)?;
+        }
+        Ok(segments.into_iter().map(|(id, r)| { let p = paths.remove(&id).unwrap(); (id, (p, r)) }).collect())
     }
 
     /// Records this dj in config.toml's `dj` (the newest dj that wrote the project) when it's
@@ -826,26 +1156,21 @@ impl Project {
         let path = self.root.join("config.toml");
         let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
         let line = format!("dj = \"{DJ_VERSION}\"");
-        let mut out: Vec<String> = vec![];
-        let mut done = false;
-        let mut in_tables = false;
-        for l in text.lines() {
-            if l.trim_start().starts_with('[') {
-                in_tables = true;
+        // The lines before the first table are the root's: its `dj` line if it has one
+        // (another dj may have written it since this one read the file), else after `format`.
+        let mut out: Vec<String> = text.lines().map(String::from).collect();
+        let root = out.iter().position(|l| l.trim_start().starts_with('[')).unwrap_or(out.len());
+        let key = |l: &String, k: &str| l.trim_start().strip_prefix(k).is_some_and(|rest| rest.trim_start().starts_with('='));
+        if let Some(i) = out[..root].iter().position(|l| key(l, "dj")) {
+            let there = out[i].split('=').nth(1).unwrap_or("").split('#').next().unwrap_or("").trim().trim_matches('"').to_string();
+            if version_tuple(&there) >= version_tuple(DJ_VERSION) {
+                self.config.dj = Some(there);
+                return Ok(());
             }
-            if !in_tables && !done && l.trim_start().starts_with("dj ") && l.contains('=') {
-                out.push(line.clone());
-                done = true;
-                continue;
-            }
-            out.push(l.to_string());
-            if !in_tables && !done && l.trim_start().starts_with("format") && l.contains('=') {
-                out.push(line.clone());
-                done = true;
-            }
-        }
-        if !done {
-            out.insert(0, line);
+            out[i] = line;
+        } else {
+            let at = out[..root].iter().position(|l| key(l, "format")).map_or(0, |i| i + 1);
+            out.insert(at, line);
         }
         write_atomic(&path, &(out.join("\n") + "\n"))?;
         self.config.dj = Some(DJ_VERSION.to_string());
@@ -867,6 +1192,9 @@ impl Project {
         if let Some(path) = self.paths.remove(id) {
             if path.exists() {
                 std::fs::remove_file(&path)?;
+            }
+            if self.keeps_lock() && !path.starts_with(self.drafts_dir()) {
+                crate::lock::Lock::update(&self.root, id, None)?;
             }
         }
         Ok(())
@@ -1226,13 +1554,26 @@ mod version_tests {
 
     #[test]
     fn newer_formats_are_refused_and_newer_writers_noted() {
-        let e = format!("{:#}", check_versions(&table("format = 2\ndj = \"0.4.0\"\nname = \"g\"\n")).unwrap_err());
-        assert!(e.contains("format 2") && e.contains("dj 0.4.0") && e.contains("update dj"), "{e}");
+        let e = format!("{:#}", check_versions(&table("format = 3\ndj = \"0.4.0\"\nname = \"g\"\n")).unwrap_err());
+        assert!(e.contains("format 3") && e.contains("dj 0.4.0") && e.contains("update dj"), "{e}");
         assert!(check_versions(&table("name = \"g\"\n")).is_err());
         assert!(check_versions(&table("format = 1\nname = \"g\"\n")).unwrap().is_empty());
+        assert!(check_versions(&table("format = 2\nname = \"g\"\n")).unwrap().is_empty());
         let w = check_versions(&table("format = 1\ndj = \"999.0.0\"\nname = \"g\"\nfrobnicate = 1\n")).unwrap();
         assert!(w[0].contains("dj 999.0.0") && w[1].contains("frobnicate"), "{w:?}");
         assert!(version_tuple("0.10.2") > version_tuple("0.9.9") && version_tuple("1.0.0-dev") == version_tuple("1.0.0"));
+    }
+
+    /// Every setting dj writes into local.toml is one it knows when it reads the file back:
+    /// the GUI's own `[gui]` table isn't "from a newer dj, or a typo".
+    #[test]
+    fn the_settings_dj_writes_are_known() {
+        let mut t = table("format = 1\nname = \"g\"\n");
+        for k in PROJECT_KEYS.iter().chain(&LOCAL_KEYS) {
+            t.entry(k.to_string()).or_insert(toml::Value::Table(toml::Table::new()));
+        }
+        let w = check_versions(&t).unwrap();
+        assert!(w.is_empty(), "{w:?}");
     }
 
     #[test]
@@ -1246,16 +1587,71 @@ mod version_tests {
         let mut col = Project::open(&dir).unwrap();
         col.save_segment("a").unwrap();
         let text = std::fs::read_to_string(dir.join("config.toml")).unwrap();
-        assert_eq!(text, config.replacen("format = 1\n", &format!("format = 1\ndj = \"{DJ_VERSION}\"\n"), 1));
+        // A format 1 project is in this dj's format once dj has saved to it.
+        assert_eq!(text, config.replacen("format = 1\n", &format!("format = {PROJECT_FORMAT}\ndj = \"{DJ_VERSION}\"\n"), 1));
         assert!(std::fs::read_to_string(dir.join("segments/a.segment")).unwrap().starts_with("dj-segment 1\n"));
         // A newer dj's version isn't written over.
-        std::fs::write(dir.join("config.toml"), config.replacen("format = 1\n", "format = 1\ndj = \"999.0.0\"\n", 1)).unwrap();
+        std::fs::write(dir.join("config.toml"), config.replacen("format = 1\n", "format = 2\ndj = \"999.0.0\"\n", 1)).unwrap();
         let mut col = Project::open(&dir).unwrap();
         assert!(col.warnings.iter().any(|w| w.contains("999.0.0")));
         col.save_segment("a").unwrap();
         assert!(std::fs::read_to_string(dir.join("config.toml")).unwrap().contains("dj = \"999.0.0\""));
+        // An older dj's is replaced where it stands, and so is one another dj wrote after
+        // this one read the file: never a second `dj` line, which no dj could read.
+        let older = config.replacen("format = 1\n", "format = 2\ndj = \"0.0.1\"\n", 1);
+        std::fs::write(dir.join("config.toml"), &older).unwrap();
+        let mut col = Project::open(&dir).unwrap();
+        let mut beside = Project::open(&dir).unwrap();
+        col.save_segment("a").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("config.toml")).unwrap(), older.replace("0.0.1", DJ_VERSION));
+        beside.save_segment("a").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("config.toml")).unwrap(), older.replace("0.0.1", DJ_VERSION));
+        Project::open(&dir).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
+    /// coverage.toml is what turns coverage on; a project from before it keeps its
+    /// coverage, and gets the file from its annotations.toml.
+    #[test]
+    fn coverage_is_on_with_coverage_toml() {
+        use crate::annotations::{Annotations, Kind};
+        let dir = std::env::temp_dir().join(format!("dj-coverage-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("segments")).unwrap();
+        std::fs::write(dir.join("config.toml"), "format = 1\nname = \"g\"\n[rom]\nsha256 = \"\"\nfile = \"g.nes\"\n[core]\nname = \"mesen\"\nbuild = \"1\"\n[hash]\nregions = [\"RAM\"]\n").unwrap();
+        // Nothing says so: no coverage.
+        let mut col = Project::open(&dir).unwrap();
+        assert!(!col.coverage_on() && col.need_coverage().is_err() && col.warnings.is_empty());
+
+        // From before coverage.toml: on, with a warning, and its annotations read.
+        std::fs::write(dir.join("annotations.toml"), "# why\n[[data]]\nrange = \"0x10-0x1F\"\n").unwrap();
+        let mut old = Project::open(&dir).unwrap();
+        assert!(old.coverage.as_ref().is_some_and(|c| c.legacy) && old.warnings.iter().any(|w| w.contains("dj upgrade")), "{:?}", old.warnings);
+        assert!(old.remove_coverage_file().is_err(), "not while annotations.toml turns it on");
+        assert!(old.write_coverage_file().unwrap() && !old.write_coverage_file().unwrap());
+        assert!(!dir.join("annotations.toml").exists() && old.warnings.is_empty());
+        let text = std::fs::read_to_string(dir.join("coverage.toml")).unwrap();
+        assert!(text.starts_with(crate::annotations::HEADER) && text.ends_with("# why\n[[data]]\nrange = \"0x10-0x1F\"\n"), "{text}");
+        assert_eq!(Annotations::load(&dir).unwrap().ranges(Kind::Data, "PRG"), vec![(0x10, 0x1F)]);
+        assert!(old.remove_coverage_file().is_err(), "nor one with annotations in it");
+
+        // Its settings, and the files it includes.
+        std::fs::write(dir.join("coverage.toml"), "regions = [\"prg\"]\ninclude = [\"more.toml\"]\n[[data]]\nrange = \"0x10\"\n").unwrap();
+        std::fs::write(dir.join("more.toml"), "[[data]]\nrange = \"0x20\"\n").unwrap();
+        let col2 = Project::open(&dir).unwrap();
+        assert_eq!(col2.coverage_regions(), ["PRG".to_string()]);
+        assert_eq!(Annotations::load(&dir).unwrap().ranges(Kind::Data, "PRG"), vec![(0x10, 0x10), (0x20, 0x20)]);
+        std::fs::write(dir.join("more.toml"), "regions = [\"PRG\"]\n").unwrap();
+        assert!(Annotations::load(&dir).is_err(), "settings go in coverage.toml itself");
+
+        // On and off for a project with nothing in the file.
+        std::fs::remove_file(dir.join("coverage.toml")).unwrap();
+        assert!(col.write_coverage_file().unwrap() && col.coverage_on());
+        assert_eq!(std::fs::read_to_string(dir.join("coverage.toml")).unwrap(), crate::annotations::HEADER);
+        col.remove_coverage_file().unwrap();
+        assert!(!col.coverage_on() && !dir.join("coverage.toml").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_snapshot_warning_settings() {
         // A project says its game may be shared; nothing else turns the warning off.
@@ -1265,7 +1661,13 @@ mod version_tests {
         assert!(!toml::to_string(&config("")).unwrap().contains("shareable"), "not written unless set");
         // "Don't show this again" is [gui] in local.toml.
         let l: LocalConfig = toml::from_str("[gui]\nhide_snapshot_warning = true\n").unwrap();
-        assert_eq!(l.gui.and_then(|g| g.hide_snapshot_warning), Some(true));
+        let g = l.gui.unwrap();
+        assert_eq!(g.hide_snapshot_warning, Some(true));
+        assert!(g.tracks_coverage() && g.stores_snapshots());
+        // The older key turns both off, unless the newer ones say.
+        let l: LocalConfig = toml::from_str("[gui]\nlight_playback = true\nstore_snapshots = true\n").unwrap();
+        let g = l.gui.unwrap();
+        assert!(!g.tracks_coverage() && g.stores_snapshots());
         assert!(LOCAL_KEYS.contains(&"gui"));
     }
 

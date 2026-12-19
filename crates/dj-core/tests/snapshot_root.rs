@@ -25,7 +25,7 @@ fn project_with(what: &str, flags: &[&str]) -> Option<(Project, PathBuf)> {
     std::fs::write(tmp.join("rom.bin"), b"rom").unwrap();
     std::fs::write(tmp.join("segments/seg.segment"), format!("dj-segment 1\nid: seg\nparent: none\nframes: 40\n---\n{BODY}")).unwrap();
     let path = lib.display().to_string().replace('\\', "/");
-    std::fs::write(tmp.join("config.toml"), format!("format = 1\nname = \"t\"\n[rom]\nsha256 = \"\"\npath = \"rom.bin\"\n[core]\nname = \"testcore\"\nbuild = \"testcore 1\"\npath = \"{path}\"\n[hash]\nregions = [\"RAM\"]\n")).unwrap();
+    std::fs::write(tmp.join("config.toml"), format!("format = 2\nname = \"t\"\n[rom]\nsha256 = \"\"\npath = \"rom.bin\"\n[core]\nname = \"testcore\"\nbuild = \"testcore 1\"\npath = \"{path}\"\n[hash]\nregions = [\"RAM\"]\n")).unwrap();
     Some((Project::open(&tmp).unwrap(), lib))
 }
 

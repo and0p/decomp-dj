@@ -527,6 +527,66 @@ impl App {
         Ok(())
     }
 
+    /// Whether the segment shown has frames after the playhead to cut (not while recording,
+    /// which sets the length itself).
+    pub(crate) fn can_trim(&self) -> bool {
+        !self.rec.recording && self.pb.as_ref().is_some_and(|p| p.shown().unwrap_or(0) + 1 < p.frames)
+    }
+
+    /// What a trim of `id` to its first `keep` frames takes with it: the lines that change
+    /// state from frame `keep` on, the events and screenshots there, and the segment's
+    /// children, which would start somewhere else.
+    pub(crate) fn trim_losses(&self, id: &str, keep: u64) -> (usize, usize, usize) {
+        let Some(col) = &self.col else { return (0, 0, 0) };
+        let Some(r) = col.segments.get(id) else { return (0, 0, 0) };
+        let after = r.lines.iter().filter(|l| l.frame >= keep);
+        let inputs = after.clone().filter(|l| l.command.changes_state()).count();
+        (inputs, after.count() - inputs, col.children(Some(id)).len())
+    }
+
+    /// Edit > Trim to playhead: ends the segment shown on the frame shown. Asks first when
+    /// that removes lines or the segment has children.
+    pub(crate) fn trim_here(&mut self) {
+        let Some(pb) = &self.pb else { return };
+        let (id, keep) = (pb.id.clone(), self.playhead().unwrap_or(0) + 1);
+        if keep >= pb.frames {
+            return;
+        }
+        self.playing = false;
+        if self.trim_losses(&id, keep) == (0, 0, 0) {
+            self.trim(&id, keep);
+        } else {
+            self.dlg.trim = Some((id, keep));
+        }
+    }
+
+    /// Cuts `id` back to its first `keep` frames, with the lines from there on.
+    pub(crate) fn trim(&mut self, id: &str, keep: u64) {
+        if let Err(e) = self.try_trim(id, keep) {
+            self.error(e);
+        }
+    }
+
+    fn try_trim(&mut self, id: &str, keep: u64) -> Result<()> {
+        let old = self.col.as_ref().and_then(|c| c.segments.get(id)).ok_or_else(|| anyhow!(t::SEGMENT_IS_GONE))?.frames()?;
+        if keep == 0 || keep >= old {
+            return Ok(());
+        }
+        if !self.remember(t::TRIM_TITLE, &[id]) {
+            return Ok(());
+        }
+        let Some(col) = &mut self.col else { return Ok(()) };
+        col.segments.get_mut(id).ok_or_else(|| anyhow!(t::SEGMENT_IS_GONE))?.truncate_at(keep)?;
+        self.invalidate_from(id, keep);
+        if self.selected.as_deref() == Some(id) {
+            self.select(id);
+            self.seek(keep - 1);
+        }
+        self.roll.invalidate();
+        self.info(format!("Trimmed to {keep} frames: {} cut from the end.", old - keep));
+        Ok(())
+    }
+
     pub(crate) fn open_node_dialog(&mut self, id: &str) {
         let Some(col) = &self.col else { return };
         let r = &col.segments[id];
@@ -624,7 +684,7 @@ impl App {
             }).collect();
             let what = what.join(", ");
             let what = what[..1].to_uppercase() + &what[1..];
-            self.info(format!("{what}: the segment starts differently now. It and everything below are dirty until cleaned."));
+            self.info(format!("{what}: the segment starts differently now. It and everything below need playing again."));
             if d.frames == old_frames {
                 return Ok(());
             }

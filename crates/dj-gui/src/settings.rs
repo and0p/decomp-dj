@@ -307,8 +307,8 @@ static DEFS: &[Def] = &[
     def(5, &["database"], Kind::Bool, false, t::SET_TIP_DATABASE),
     def(5, &["max_memory_mb"], Kind::Number, false, t::SET_TIP_MAX_MEMORY),
     def(5, &["gui", "hide_snapshot_warning"], Kind::Bool, false, t::SET_TIP_HIDE_SNAPSHOT_WARNING),
-    def(5, &["gui", "light_playback"], Kind::Bool, false, t::SET_TIP_LIGHT_PLAYBACK),
-    def(6, &["record", "frame_by_frame"], Kind::Bool, false, t::SET_TIP_RECORD_FRAME_BY_FRAME),
+    def(5, &["gui", "track_coverage"], Kind::Bool, false, t::SET_TIP_TRACK_COVERAGE),
+    def(5, &["gui", "store_snapshots"], Kind::Bool, false, t::SET_TIP_STORE_SNAPSHOTS),
     def(6, &["record", "rewind_clears"], Kind::Bool, false, t::SET_TIP_RECORD_REWIND_CLEARS),
     def(6, &["record", "overwrite"], Kind::Bool, false, t::SET_TIP_RECORD_OVERWRITE),
     def(6, &["record", "extend"], Kind::Bool, false, t::SET_TIP_RECORD_EXTEND),
@@ -379,8 +379,9 @@ fn default_of(path: &[&str]) -> Option<&'static str> {
         ["cache", "budget_gb"] => t::SET_NONE,
         ["database"] => t::SET_ON,
         ["max_memory_mb"] => "512",
-        ["gui", "hide_snapshot_warning"] | ["gui", "light_playback"] => t::SET_OFF,
-        ["record", "frame_by_frame"] | ["record", "rewind_clears"] | ["record", "extend"] => t::SET_OFF,
+        ["gui", "hide_snapshot_warning"] => t::SET_OFF,
+        ["gui", "track_coverage"] | ["gui", "store_snapshots"] => t::SET_ON,
+        ["record", "rewind_clears"] | ["record", "extend"] => t::SET_OFF,
         ["record", "overwrite"] => t::SET_ON,
         ["record", "port"] => "0",
         ["mcp", "allow"] => "draft",
@@ -611,6 +612,9 @@ pub(crate) struct Settings {
     note: Option<String>,
     /// The project's folder, which a symbol map's path is from.
     root: std::path::PathBuf,
+    /// The project tracks no coverage (no coverage.toml): the settings that are only for
+    /// coverage are shown greyed out, with why.
+    coverage_off: bool,
     /// Changes are about to be dropped, by Discard changes or by closing: a pop-up asks first.
     asking: Option<Ask>,
 }
@@ -647,6 +651,9 @@ impl Settings {
         let local = TomlFile::open(&root.join(".local").join("local.toml"))?;
         let mut s = Settings::from_files(&config, &local);
         s.root = root.to_path_buf();
+        // As `Project::open` decides it, without reading the segments.
+        let has_maps = dj_core::project::layered_table(root).is_ok_and(|t| t.get("symbols").and_then(|v| v.as_array()).is_some_and(|a| !a.is_empty()));
+        s.coverage_off = !root.join(dj_core::annotations::FILE).exists() && !root.join(dj_core::annotations::OLD_FILE).exists() && !has_maps;
         Ok(s)
     }
 
@@ -673,7 +680,7 @@ impl Settings {
             .collect();
         let keyboard = local.get(&["keyboard"]).and_then(|v| v.try_into::<dj_core::project::KeyboardLocal>().ok());
         let keys_orig = keys::Keymap::from_local(keyboard.as_ref());
-        Settings { cells, options, core_known: false, core_inputs: vec![], keys: keys::KeymapEditor::new(&keys_orig), keys_orig, lists, compare: CompareState::load(config, local), compare_core: None, section_comments, section: 0, search: String::new(), editing: None, failed: None, note: None, root: std::path::PathBuf::new(), asking: None }
+        Settings { cells, options, core_known: false, core_inputs: vec![], keys: keys::KeymapEditor::new(&keys_orig), keys_orig, lists, compare: CompareState::load(config, local), compare_core: None, section_comments, section: 0, search: String::new(), editing: None, failed: None, note: None, root: std::path::PathBuf::new(), coverage_off: false, asking: None }
     }
 
     /// What the loaded core says of its options: the options the files don't set get rows
@@ -933,7 +940,7 @@ impl App {
                     discard = ui.add_enabled(pending.changes > 0, egui::Button::new(t::SET_DISCARD)).on_hover_text(t::SET_DISCARD_TIP).on_disabled_hover_text(t::SET_NOTHING_CHANGED).clicked();
                     close = ui.button(t::SET_CLOSE).clicked();
                     if pending.locked > 0 {
-                        ui.colored_label(ui.visuals().warn_fg_color, if pending.locked == 1 { t::SET_ONE_DIRTIES.to_string() } else { format!("{} changes turn every segment dirty", pending.locked) });
+                        ui.colored_label(ui.visuals().warn_fg_color, if pending.locked == 1 { t::SET_ONE_NEEDS_PLAY.to_string() } else { format!("{} changes mean every segment needs playing again", pending.locked) });
                     } else if let (Some(why), true) = (pending.invalid.as_deref().or(blocked), pending.changes > 0) {
                         ui.label(RichText::new(why).weak());
                     }
@@ -1145,14 +1152,23 @@ fn section_ui(ui: &mut egui::Ui, d: &mut Settings, section: usize) {
     file_heads(ui, sides, CELL);
     for (i, def) in rows().filter(|(_, def)| query.is_empty() || matches(def, &query)) {
         let tip = if def.locked { format!("{}\n\n{}", def.tip, t::SET_LOCKED_TIP) } else { def.tip.to_string() };
+        // A setting only for coverage, in a project that tracks none: there to see, not to set.
+        let no_coverage = d.coverage_off && def.path == ["gui", "track_coverage"];
+        let tip = if no_coverage { format!("{tip}\n\n{}", t::NO_COVERAGE_IN_THIS_PROJECT) } else { tip };
         ui.add_space(3.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new(def.path.join(".")).monospace()).on_hover_text(&tip);
+            if no_coverage {
+                ui.label(RichText::new(t::SET_NO_COVERAGE).small().weak()).on_hover_text(&tip);
+            }
             if def.locked {
                 ui.label(RichText::new(t::SET_PINNED).small().color(ui.visuals().warn_fg_color)).on_hover_text(&tip);
             }
         });
         ui.horizontal(|ui| {
+            if no_coverage {
+                ui.disable();
+            }
             for &side in sides {
                 let cell = &mut d.cells[i][side as usize];
                 let unset = unset_label(side, project_too, default_of(def.path));
@@ -1815,9 +1831,9 @@ fn list_ui(ui: &mut egui::Ui, d: &mut Settings, li: usize) {
         ui.separator();
         ui.horizontal(|ui| {
             ui.label(RichText::new(t::SET_RECORDING_KEYS).strong());
-            ui.label(t::SET_KEY_COMMIT).on_hover_text(t::COMMIT_FRAME_BY_FRAME);
+            ui.label(t::SET_KEY_COMMIT).on_hover_text(t::COMMIT_ONE_FRAME_TIP);
             key_cell(ui, keys, Slot::Commit);
-            ui.label(t::SET_KEY_REWIND).on_hover_text(t::REWIND_FRAME_BY_FRAME);
+            ui.label(t::SET_KEY_REWIND).on_hover_text(t::REWIND_ONE_FRAME_TIP);
             key_cell(ui, keys, Slot::Rewind);
             if ui.add_enabled(!keys.draft.game_eq(&keys::Keymap::default()), egui::Button::new(t::SET_DEFAULT_KEYS)).on_hover_text(t::SET_DEFAULT_KEYS_TIP).clicked() {
                 keys.draft.default_game();

@@ -1,5 +1,6 @@
-//! annotations.toml: what a person knows about the ROM that no symbol map says
-//! (docs/config.md). Three kinds of entry:
+//! coverage.toml: that a project tracks coverage, and its annotations, which are what a
+//! person knows about the ROM that no symbol map says (docs/coverage.md). Three kinds of
+//! entry:
 //!
 //! ```toml
 //! [[unreachable]]          # code no input can reach: left out of the totals
@@ -25,7 +26,44 @@ use std::path::Path;
 
 use crate::analysis::Function;
 
-pub const FILE: &str = "annotations.toml";
+/// The project's coverage file: that it is there turns coverage on, and it holds the
+/// annotations (docs/coverage.md).
+pub const FILE: &str = "coverage.toml";
+/// The file the annotations were in before, read when there is no coverage.toml.
+pub const OLD_FILE: &str = "annotations.toml";
+
+/// What a new coverage.toml starts with.
+pub const HEADER: &str = "# Code coverage (docs/coverage.md). With this file in the project, dj gathers the code\n# each segment runs and shows it. Without it, it does neither.\n#\n# regions = [\"PRG\"]         # gather only these of the core's regions (all of them if not given)\n# include = [\"more.toml\"]   # more [[unreachable]], [[data]] and [[function]] entries\n";
+
+/// coverage.toml's settings.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CoverageConfig {
+    /// The connector's regions to gather coverage of. Empty: all it reports.
+    pub regions: Vec<String>,
+    /// More files of annotations, by their paths from the project's folder.
+    pub include: Vec<String>,
+    /// There is no coverage.toml: coverage is on because the project has what one from
+    /// before coverage.toml had (annotations.toml, or symbol maps). `dj upgrade` writes it.
+    pub legacy: bool,
+}
+
+impl CoverageConfig {
+    /// coverage.toml's settings, if the project has the file.
+    pub fn load(root: &Path) -> Result<Option<CoverageConfig>> {
+        let path = root.join(FILE);
+        if !path.exists() {
+            return Ok(None);
+        }
+        let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+        let file: File = toml::from_str(&text).map_err(|e| anyhow!("{FILE}: {}", e.message().trim()))?;
+        for r in &file.regions {
+            if r.is_empty() || !r.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                bail!("{FILE}: regions: {r:?} is not a region name");
+            }
+        }
+        Ok(Some(CoverageConfig { regions: file.regions.iter().map(|r| r.to_ascii_uppercase()).collect(), include: file.include, legacy: false }))
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -87,6 +125,11 @@ pub struct Annotations {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
+    /// coverage.toml's own settings (`CoverageConfig`); not for a file it includes.
+    #[serde(default)]
+    regions: Vec<String>,
+    #[serde(default)]
+    include: Vec<String>,
     #[serde(default)]
     unreachable: Vec<RangeEntry>,
     #[serde(default)]
@@ -147,22 +190,47 @@ fn parse_range(s: &str) -> std::result::Result<(String, u64, u64), String> {
 }
 
 impl Annotations {
-    /// Reads `annotations.toml` from a project folder; none there is no annotations.
+    /// Reads a project's annotations: coverage.toml's and those of the files it includes,
+    /// in that order, or annotations.toml's in a project from before coverage.toml. None
+    /// of them there is no annotations.
     pub fn load(root: &Path) -> Result<Annotations> {
-        let path = root.join(FILE);
-        if !path.exists() {
-            // The file this replaced: better to stop than to count what it left out.
-            if root.join("unreachable.txt").exists() {
-                bail!("unreachable.txt is no longer read: move its ranges into {FILE} as [[unreachable]] entries (docs/config.md)");
+        let read = |name: &str| -> Result<File> {
+            let path = root.join(name);
+            let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+            toml::from_str(&text).map_err(|e| anyhow!("{name}: {}", e.message().trim()))
+        };
+        if root.join(FILE).exists() {
+            let mut file = read(FILE)?;
+            for name in std::mem::take(&mut file.include) {
+                let more = read(&name).with_context(|| format!("{FILE} includes {name}"))?;
+                if !more.regions.is_empty() || !more.include.is_empty() {
+                    bail!("{name}: `regions` and `include` go in {FILE}, not in a file it includes");
+                }
+                file.unreachable.extend(more.unreachable);
+                file.data.extend(more.data);
+                file.function.extend(more.function);
             }
-            return Ok(Annotations::default());
+            return Annotations::build(file);
         }
-        let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-        Annotations::parse(&text)
+        if root.join(OLD_FILE).exists() {
+            let file = read(OLD_FILE)?;
+            if !file.regions.is_empty() || !file.include.is_empty() {
+                bail!("{OLD_FILE}: `regions` and `include` go in {FILE}");
+            }
+            return Annotations::build(file);
+        }
+        // The file annotations.toml replaced: better to stop than to count what it left out.
+        if root.join("unreachable.txt").exists() {
+            bail!("unreachable.txt is no longer read: move its ranges into {FILE} as [[unreachable]] entries (docs/coverage.md)");
+        }
+        Ok(Annotations::default())
     }
 
     pub fn parse(text: &str) -> Result<Annotations> {
-        let file: File = toml::from_str(text).map_err(|e| anyhow!("{FILE}: {}", e.message().trim()))?;
+        Annotations::build(toml::from_str(text).map_err(|e| anyhow!("{FILE}: {}", e.message().trim()))?)
+    }
+
+    fn build(file: File) -> Result<Annotations> {
         let mut entries = vec![];
         for (kind, list) in [(Kind::Unreachable, &file.unreachable), (Kind::Data, &file.data)] {
             for (i, e) in list.iter().enumerate() {
@@ -342,12 +410,12 @@ mod tests {
     #[test]
     fn errors_name_the_entry() {
         let err = |t: &str| Annotations::parse(t).unwrap_err().to_string();
-        assert_eq!(err("[[data]]\nrange = \"0x10\"\n[[data]]\nrange = \"0x20-0x1F\""), "annotations.toml, data entry 2: range \"0x20-0x1F\": the range ends before it starts");
-        assert!(err("[[unreachable]]\nrange = \"PRG:zz\"").starts_with("annotations.toml, unreachable entry 1: range"), "{}", err("[[unreachable]]\nrange = \"PRG:zz\""));
+        assert_eq!(err("[[data]]\nrange = \"0x10\"\n[[data]]\nrange = \"0x20-0x1F\""), "coverage.toml, data entry 2: range \"0x20-0x1F\": the range ends before it starts");
+        assert!(err("[[unreachable]]\nrange = \"PRG:zz\"").starts_with("coverage.toml, unreachable entry 1: range"), "{}", err("[[unreachable]]\nrange = \"PRG:zz\""));
         assert!(err("[[function]]\nat = \"0x10-0x20\"\nname = \"f\"").contains("function entry 1: `at` is one offset"));
         assert!(err("[[function]]\nat = \"0x10\"\nname = \"f\"\n[[function]]\nat = \"0x20\"\nname = \"f\"").contains("function entry 2: the name f is already used by function entry 1"));
-        assert!(err("[[data]]\nrange = \"0x10\"\nwhy = \"x\"\ncolour = 1").starts_with("annotations.toml: unknown field `colour`"));
-        assert!(err("[[code]]\nrange = \"0x10\"").starts_with("annotations.toml: unknown field `code`"));
+        assert!(err("[[data]]\nrange = \"0x10\"\nwhy = \"x\"\ncolour = 1").starts_with("coverage.toml: unknown field `colour`"));
+        assert!(err("[[code]]\nrange = \"0x10\"").starts_with("coverage.toml: unknown field `code`"));
     }
 
     #[test]

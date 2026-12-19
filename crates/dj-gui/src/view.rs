@@ -131,11 +131,11 @@ impl App {
                         Some((id, f, frames)) => ((hy.h.i as f32 + f as f32 / frames.max(1) as f32) / n as f32, col_title(self.col.as_ref(), id)),
                         None => (hy.h.i as f32 / n as f32, String::new()),
                     };
-                    let text = format!("{} {}/{}{}", if hy.paused { "Paused" } else if hy.h.verify { "Cleaning" } else { "Hydrating" }, (hy.h.i + 1).min(n), n, if name.is_empty() { String::new() } else { format!(": \"{name}\"") });
+                    let text = format!("{} {}/{}{}", if hy.paused { "Paused" } else if hy.h.verify { "Verifying" } else { "Filling" }, (hy.h.i + 1).min(n), n, if name.is_empty() { String::new() } else { format!(": \"{name}\"") });
                     ui.add(egui::ProgressBar::new(frac.clamp(0.0, 1.0)).desired_width(slot.x).desired_height(slot.y).text(RichText::new(text).small()).corner_radius(3.0));
                     let mut stop = false;
                     let mut toggle = false;
-                    if ui.small_button(t::STOP).on_hover_text(if hy.h.verify { t::STOP_CLEANING_HASHES_RECORDED_SO } else { t::STOP_HYDRATING_FINISHED_SEGMENTS_STAY }).clicked() {
+                    if ui.small_button(t::STOP).on_hover_text(if hy.h.verify { t::STOP_VERIFYING_HASHES_RECORDED_SO } else { t::STOP_FILLING_FINISHED_SEGMENTS_STAY }).clicked() {
                         stop = true;
                     }
                     if ui.small_button(if hy.paused { t::RESUME } else { t::PAUSE }).clicked() {

@@ -2,7 +2,7 @@
 
 use crate::*;
 
-/// What a play of a segment produced, compared with the hashes its file records: ok, new
+/// What a play of a segment produced, compared with the hashes recorded for it: ok, new
 /// (none recorded yet), dirty (it started somewhere else) or changed.
 pub(crate) fn judge(col: &Project, res: &SegmentResult) -> &'static str {
     dj_core::hydrate::judge_hashes(col, &res.id, &res.start_hash, &res.end_hash, Some(&res.checkpoints))
@@ -39,14 +39,14 @@ pub(crate) fn check_tree(dir: &Path, local: &Local, pick: &parity_cmd::Pick, fro
     if !s.core.has_connector() {
         eprintln!("note: this core has no coverage connector; checking hashes only");
     }
-    let opts = PlayOptions { end_screenshot: shots.is_some(), extra_shots, record: true };
+    let opts = PlayOptions { end_screenshot: shots.is_some(), extra_shots, record: true, ..Default::default() };
     let mut last = std::time::Instant::now();
     let mut report = |res: &SegmentResult| -> Result<()> {
         let outcome = judge(&col, res);
         let seconds = std::mem::replace(&mut last, std::time::Instant::now()).elapsed().as_secs_f64();
         let o = match outcome {
             "ok" => junit::Outcome::Pass,
-            "new" => junit::Outcome::Skip { message: "no recorded hashes: nothing to compare with (dj clean records them)".into() },
+            "new" => junit::Outcome::Skip { message: "no recorded hashes: nothing to compare with (dj verify records them)".into() },
             _ => junit::Outcome::Fail {
                 message: format!("{outcome}: it doesn't reproduce its recorded hashes"),
                 body: format!("start {}\nend {}\nrecorded start {}\nrecorded end {}", res.start_hash, res.end_hash, col.segments[&res.id].get("start-hash").unwrap_or("-"), col.segments[&res.id].get("end-hash").unwrap_or("-")),
@@ -54,7 +54,7 @@ pub(crate) fn check_tree(dir: &Path, local: &Local, pick: &parity_cmd::Pick, fro
         };
         found.cases.push(junit::Case::segment(&col, &res.id, seconds, o));
         let depth = col.chain(&res.id)?.len() - 1;
-        println!("{} {}{} {}  {}f{}", dj_core::style::verdict(outcome, 8), "  ".repeat(depth), &res.id[..8], col.segments[&res.id].title(), res.frames, res.ticks.map(|t| format!(", {t} ticks")).unwrap_or_default());
+        println!("{} {}{} {}  {}f{}", dj_core::style::verdict(shown(outcome), 8), "  ".repeat(depth), &res.id[..8], col.segments[&res.id].title(), res.frames, res.ticks.map(|t| format!(", {t} ticks")).unwrap_or_default());
         if let Some(d) = shots {
             save_shots(res, d)?;
         }
@@ -107,10 +107,10 @@ pub(crate) fn check(dir: &Path, local: &Local, pick: parity_cmd::Pick, from_powe
         junit::write(&path, "dj check", &c.cases)?;
     }
     if c.differ > 0 {
-        return found(format!("{} segment(s) differ from their recorded hashes (`dj clean --accept` records the new ones)", c.differ));
+        return found(format!("{} segment(s) differ from their recorded hashes (`dj verify --accept` records the new ones)", c.differ));
     }
     if c.new > 0 {
-        let what = format!("{} segment(s) have no recorded hashes, so nothing was checked for them (`dj clean` records them)", c.new);
+        let what = format!("{} segment(s) have no recorded hashes, so nothing was checked for them (`dj verify` records them)", c.new);
         if strict {
             return found(what);
         }
@@ -133,7 +133,7 @@ pub(crate) fn fill(dir: &Path, local: &Local, segment: Option<String>, children:
     while !h.done() {
         for ev in h.step(&mut s, &mut col, std::time::Duration::from_secs(3600), 0)? {
             let depth = col.chain(&ev.id)?.len() - 1;
-            println!("{:<7} {} {}{} {}", ev.action, dj_core::style::verdict(ev.verdict, 9), "  ".repeat(depth), &ev.id[..8.min(ev.id.len())], col.segments[&ev.id].title());
+            println!("{:<7} {} {}{} {}", ev.action, dj_core::style::verdict(shown(ev.verdict), 9), "  ".repeat(depth), &ev.id[..8.min(ev.id.len())], col.segments[&ev.id].title());
         }
     }
     let played = h.events.iter().filter(|e| e.action == "played").count();
@@ -149,8 +149,18 @@ pub(crate) fn fill(dir: &Path, local: &Local, segment: Option<String>, children:
     Ok(())
 }
 
-/// `dj clean`: what Clean all segments does in the GUI, saving each segment it records.
-pub(crate) fn clean(dir: &Path, local: &Local, segment: Option<String>, children: bool, accept: bool, force: bool) -> Result<i32> {
+/// A hydrator's verdict as the commands print it: what happened to a segment's hashes in
+/// this run, in the words the docs use.
+fn shown(verdict: &str) -> &str {
+    match verdict {
+        "cleaned" => "rechecked",
+        "dirty" => "stale",
+        v => v,
+    }
+}
+
+/// `dj verify`: what Verify all segments does in the GUI, saving each segment it records.
+pub(crate) fn verify(dir: &Path, local: &Local, segment: Option<String>, children: bool, accept: bool, force: bool) -> Result<i32> {
     let mut col = Project::open(dir)?;
     let seg = match &segment {
         Some(s) => Some(col.resolve(s)?.to_string()),
@@ -165,16 +175,16 @@ pub(crate) fn clean(dir: &Path, local: &Local, segment: Option<String>, children
                 col.save_segment(&ev.id)?;
             } else if ev.verdict == "changed" {
                 // Not written: put the file's version back, so the segments below wait for it.
-                let p = col.paths[&ev.id].clone();
-                col.segments.insert(ev.id.clone(), Segment::load(&p)?);
+                let saved = col.read_saved(&ev.id)?;
+                col.segments.insert(ev.id.clone(), saved);
             }
             let depth = col.chain(&ev.id)?.len() - 1;
-            println!("{:<7} {} {}{} {}", ev.action, dj_core::style::verdict(ev.verdict, 9), "  ".repeat(depth), &ev.id[..8.min(ev.id.len())], col.segments[&ev.id].title());
+            println!("{:<7} {} {}{} {}", ev.action, dj_core::style::verdict(shown(ev.verdict), 9), "  ".repeat(depth), &ev.id[..8.min(ev.id.len())], col.segments[&ev.id].title());
         }
     }
     let n = |v: &str| h.events.iter().filter(|e| e.verdict == v).count();
     println!(
-        "{} recorded, {} cleaned, {} with a changed ending, {} blocked, {} already clean ({} frames in {:.1}s)",
+        "{} recorded, {} rechecked, {} with a changed ending, {} blocked, {} already verified ({} frames in {:.1}s)",
         n("recorded"),
         n("cleaned"),
         n("changed"),
@@ -192,7 +202,7 @@ pub(crate) fn clean(dir: &Path, local: &Local, segment: Option<String>, children
         }
     }
     if n("blocked") > 0 {
-        println!("blocked: segments below one that couldn't be cleaned (a segment above is still dirty)");
+        println!("blocked: segments below one that couldn't be verified (a segment above still needs playing)");
     }
     if !accept && !changed.is_empty() {
         return found(format!("{} segment(s) end differently from their files", changed.len()));

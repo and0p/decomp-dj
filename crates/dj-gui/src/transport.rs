@@ -1,10 +1,10 @@
 //! The transport bar under the picture.
 
 use crate::strings as t;
-use crate::widgets::{child_list, col_title, icon_color, is_marker, paint_skip, status_color};
+use crate::widgets::{child_list, col_title, icon_color, is_marker, paint_skip, standing_color};
 use crate::keys::Action;
-use crate::{App, CHANGED, EndMode, SPEEDS};
-use dj_core::project::Status;
+use crate::{App, EndMode, SPEEDS};
+use dj_core::project::{Standing, Why};
 use eframe::egui::{self, RichText};
 
 impl App {
@@ -164,7 +164,7 @@ impl App {
             ui.add_enabled_ui(has, |ui| {
                 let mut new = None;
                 ui.spacing_mut().item_spacing.x = 2.0;
-                if ui.add_enabled(self.play.speed > 0, egui::Button::new("−")).on_hover_text(t::SLOWER_TIP).clicked() {
+                if ui.add_enabled(self.play.speed > 0, egui::Button::new("−")).on_hover_text(self.rec.keymap.tip(ui.ctx(), t::SLOWER_TIP, Action::Slower)).clicked() {
                     new = Some(self.play.speed - 1);
                 }
                 ui.allocate_ui_with_layout(egui::vec2(76.0, icon.y), egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -182,7 +182,7 @@ impl App {
                         .response
                         .on_hover_text(t::PLAYBACK_SPEED_TIP);
                 });
-                if ui.add_enabled(self.play.speed + 1 < SPEEDS.len(), egui::Button::new("+")).on_hover_text(t::FASTER_TIP).clicked() {
+                if ui.add_enabled(self.play.speed + 1 < SPEEDS.len(), egui::Button::new("+")).on_hover_text(self.rec.keymap.tip(ui.ctx(), t::FASTER_TIP, Action::Faster)).clicked() {
                     new = Some(self.play.speed + 1);
                 }
                 if let Some(i) = new {
@@ -194,32 +194,42 @@ impl App {
         ui.horizontal(|ui| {
             // Fixed height: the row is empty while a load runs, and the preview must not move.
             ui.set_min_height(20.0);
-            if let (Some(pb), Some(col)) = (&self.pb, &self.col) {
+            if let (Some(pb), true) = (&self.pb, self.col.is_some()) {
                 let shown = pb.shown().unwrap_or(0);
                 ui.monospace(format!("frame {shown:>5} / {}", pb.frames.saturating_sub(1)));
                 ui.label(RichText::new(format!("power-on frame {}", pb.start_frame + shown)).weak());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // The segment's status, as the tree shows it.
-                    let status = col.tree_status(&pb.id);
-                    let r = &col.segments[&pb.id];
-                    let parent_clean = r.parent().is_none_or(|p| col.tree_status(p) == Status::Clean);
-                    let (text, color) = if self.ending_changed(&pb.id) {
-                        (t::ENDING_CHANGED_SINCE_THE_LAST.to_string(), CHANGED)
-                    } else if status == Status::Clean {
-                        (t::CLEAN_DOT.to_string(), status_color(status))
-                    } else if let Some(m) = pb.checkpoint_miss {
-                        (format!("● checkpoint {m} differs: play to the end to record the new ending"), status_color(status))
-                    } else if !parent_clean {
-                        (t::DIRTY_WAITING_ON_A_SEGMENT.to_string(), status_color(status))
-                    } else if r.get("end-hash").is_none() {
-                        (t::DIRTY_PLAY_TO_THE_END.to_string(), status_color(status))
-                    } else {
-                        (t::DIRTY_PLAY_TO_THE_END_TO.to_string(), status_color(status))
+                    let st = self.standing(&pb.id);
+                    let text = match st {
+                        Standing::Verified => t::VERIFIED_DOT.to_string(),
+                        Standing::Changed if self.ending_changed(&pb.id) => t::ENDING_CHANGED_SINCE_THE_LAST.to_string(),
+                        Standing::Changed => t::CHANGED_HERE.to_string(),
+                        Standing::NeedsPlay(why) => match (pb.checkpoint_miss, why) {
+                            (Some(m), _) => format!("○ checkpoint {m} differs: play to the end to record the new ending"),
+                            (None, Why::Above) => t::NEEDS_PLAY_WAITING.to_string(),
+                            (None, Why::Unrecorded) => t::NEEDS_PLAY_RECORD.to_string(),
+                            (None, Why::ParentMoved) => t::NEEDS_PLAY_RECHECK.to_string(),
+                            (None, Why::NotPlayedHere) => t::NEEDS_PLAY_HERE.to_string(),
+                            (None, Why::NoCoverage) => t::NEEDS_PLAY_COVERAGE.to_string(),
+                        },
                     };
+                    let color = standing_color(st);
                     ui.label(RichText::new(text).color(color));
                 });
             }
         });
+    }
+
+    /// The Slower and Faster keys: one step down or up the speed list, saying where it is
+    /// now (the eyes are on the picture, not on the transport).
+    pub(crate) fn change_speed(&mut self, faster: bool) {
+        let i = if faster { (self.play.speed + 1).min(SPEEDS.len() - 1) } else { self.play.speed.saturating_sub(1) };
+        if i != self.play.speed {
+            self.play.speed = i;
+            self.play.clock = 0.0;
+        }
+        self.info(format!("Speed: {}", SPEEDS[i].1));
     }
 
     /// Selects the parent and goes to its last frame.

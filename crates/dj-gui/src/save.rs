@@ -123,7 +123,7 @@ impl App {
     }
 
     /// Save, but first offer to clean when the save would leave segments dirty: the unsaved
-    /// ones and everything below them (docs/playback.md, "Clean and dirty").
+    /// ones and everything below them (docs/playback.md, "Status").
     pub(crate) fn save(&mut self) {
         match self.dirty_on_save() {
             0 => self.save_now(),
@@ -131,7 +131,7 @@ impl App {
         }
     }
 
-    /// After "Clean, then save": saves when nothing needs a look, otherwise asks once more,
+    /// After "Verify, then save": saves when nothing needs a look, otherwise asks once more,
     /// so changed endings are never saved unseen.
     pub(crate) fn after_clean(&mut self, changed: usize, failed: Option<String>) {
         let dirty = self.dirty_on_save();
@@ -237,7 +237,7 @@ impl App {
         let left = self.unsaved().len();
         let mut msg = format!("Saved \"{title}\".");
         if dirty {
-            msg.push_str(t::IT_IS_DIRTY_PLAY_IT);
+            msg.push_str(t::IT_NEEDS_PLAYING_PLAY_IT);
         }
         if left > 0 {
             msg.push_str(&format!(" {left} other unsaved change{} left.", if left == 1 { "" } else { "s" }));
@@ -267,8 +267,8 @@ impl App {
             self.error(why);
             return;
         }
-        let Some(path) = self.col.as_ref().and_then(|c| c.paths.get(id)).cloned() else { return };
-        let disk = match dj_core::format::Segment::load(&path) {
+        let Some(col) = self.col.as_ref().filter(|c| c.paths.contains_key(id)) else { return };
+        let disk = match col.read_saved(id) {
             Ok(r) => r,
             Err(e) => {
                 self.error(format!("{e:#}"));

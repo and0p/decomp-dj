@@ -25,7 +25,7 @@ pub(crate) fn import_tas(dir: &Path, file: &Path, title: Option<&str>, strict: b
     col.segments.insert(id.clone(), imp.segment);
     col.save_segment(&id)?;
     eprintln!(
-        "imported {} frames ({lines} lines, {} subtitles) from {} as a root segment; clean it (dj clean {}) to record its hashes, and watch it in dj-gui to see how far it stays in sync",
+        "imported {} frames ({lines} lines, {} subtitles) from {} as a root segment; verify it (dj verify {}) to record its hashes, and watch it in dj-gui to see how far it stays in sync",
         frames,
         imp.movie.markers.len(),
         imp.movie.meta.emulator,

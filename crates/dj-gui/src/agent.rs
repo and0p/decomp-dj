@@ -25,9 +25,12 @@ pub fn drafts_fingerprint(root: &Path) -> u128 {
     dir_fingerprint(&root.join(".local").join("drafts"))
 }
 
-/// The same for segments/, to notice segment files that other tools changed.
+/// The same for segments/ and segments.lock, to notice segments that other tools changed
+/// (a `dj verify` may change only the lock).
 pub fn segments_fingerprint(root: &Path) -> u128 {
-    dir_fingerprint(&root.join("segments"))
+    let lock = std::fs::metadata(dj_core::lock::Lock::path(root)).ok();
+    let stamp = lock.map_or(0, |m| m.len() as u128 + m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos()));
+    dir_fingerprint(&root.join("segments")).wrapping_mul(1_000_003).wrapping_add(stamp)
 }
 
 fn dir_fingerprint(dir: &Path) -> u128 {

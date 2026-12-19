@@ -149,7 +149,7 @@ impl App {
     pub(crate) fn select(&mut self, id: &str) {
         if self.hydrating.is_some() {
             self.selected = Some(id.to_string());
-            self.info(t::CLEANING_THE_SEGMENT_IS_SHOWN);
+            self.info(t::VERIFYING_THE_SEGMENT_IS_SHOWN);
             return;
         }
         self.playing = false;
@@ -219,6 +219,25 @@ impl App {
         self.refresh_stored();
         self.reselect();
         self.info(if on { t::USING_THE_LOCAL_DATABASE } else { t::RUNNING_WITHOUT_THE_LOCAL_DATABASE });
+    }
+
+    /// Project > Track code coverage: writes the project's coverage.toml, or removes it
+    /// (`Project::write_coverage_file`, `remove_coverage_file`). The pass under way ends
+    /// either way, so the next one gathers what the project now asks for.
+    pub(crate) fn set_project_coverage(&mut self, on: bool) {
+        let Some(col) = &mut self.col else { return };
+        let done = if on { col.write_coverage_file().map(|_| ()) } else { col.remove_coverage_file() };
+        if let Err(e) = done {
+            self.error(format!("{e:#}"));
+            return;
+        }
+        self.end_pass();
+        if let Some(col) = &self.col {
+            self.play.stores = crate::Stores::of(col);
+        }
+        self.coverage_restart_live();
+        self.refresh_stored();
+        self.info(if on { t::TRACKING_CODE_COVERAGE } else { t::NOT_TRACKING_CODE_COVERAGE });
     }
 
     pub(crate) fn set_max_memory(&mut self, mb: u64) {

@@ -1,0 +1,5 @@
+# Code coverage (docs/coverage.md). With this file in the project, dj gathers the code
+# each segment runs and shows it. Without it, it does neither.
+#
+# regions = ["PRG"]         # gather only these of the core's regions (all of them if not given)
+# include = ["more.toml"]   # more [[unreachable]], [[data]] and [[function]] entries

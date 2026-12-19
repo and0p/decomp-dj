@@ -311,6 +311,7 @@ impl Server {
     fn segments(&mut self, a: &Args) -> Result<Value> {
         let filter = a.opt_str("filter")?.map(|f| f.to_lowercase());
         let p = self.project()?;
+        let standings = p.standings()?;
         let mut rows = vec![];
         for (id, depth) in p.col.tree_order() {
             let r = &p.col.segments[id];
@@ -321,7 +322,7 @@ impl Server {
             }
             rows.push(json!({
                 "id": id, "short": &id[..8], "title": r.title(), "parent": r.parent(), "depth": depth,
-                "frames": r.frames().unwrap_or(0), "status": p.col.tree_status(id).label(), "poked": r.is_poked(),
+                "frames": r.frames().unwrap_or(0), "status": standings[id].label(), "why": standings[id].why().map(|w| w.label()), "poked": r.is_poked(),
                 "children": p.col.children(Some(id)).len(),
             }));
         }
@@ -356,7 +357,7 @@ fn local_allow(root: &Path) -> Result<Option<Allow>> {
 }
 
 /// A cheap fingerprint of what queries read: modification times of the config, the
-/// segment files, the symbol maps, annotations.toml and the database.
+/// segment files, the symbol maps, coverage.toml and the database.
 pub fn fingerprint(dir: &Path) -> u128 {
     let mut h: u128 = 0;
     let mut add = |p: &Path| {
@@ -366,6 +367,8 @@ pub fn fingerprint(dir: &Path) -> u128 {
         }
     };
     add(&dir.join("config.toml"));
+    add(&dir.join(dj_core::lock::FILE));
+    add(&dir.join("coverage.toml"));
     add(&dir.join("annotations.toml"));
     add(&dir.join(".local/cache.db"));
     add(&dir.join(".local/cache.db-wal"));
@@ -543,7 +546,7 @@ pub fn tool_defs() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "segments",
-            description: "The segment tree: id, title, parent, depth, frames, status (clean or dirty), whether it pokes memory, child count. filter matches titles and id prefixes.",
+            description: "The segment tree: id, title, parent, depth, frames, status (verified, needs play or changed, with why for one that needs play), whether it pokes memory, child count. filter matches titles and id prefixes.",
             schema: props(json!({"filter": {"type": "string"}}), &[]),
             allow: Query,
         },
@@ -634,7 +637,7 @@ fn play_defs() -> Vec<ToolDef> {
         ToolDef { name: "discard_draft", description: "Delete a draft (and close its session).", schema: props(json!({"draft": draft.clone()}), &["draft"]), allow: Draft },
         ToolDef {
             name: "save_draft",
-            description: "Write a draft to segments/ as a normal segment file with its hashes recorded (it is played once to record them and fill the database). Needs --allow save. The project is in git, so the person reviews it as a diff.",
+            description: "Write a draft to segments/ as a normal segment file, with its hashes recorded in segments.lock (it is played once to record them and fill the database). Needs --allow save. The project is in git, so the person reviews it as a diff.",
             schema: props(json!({"draft": draft.clone(), "title": {"type": "string"}, "parent": {"type": "string", "description": "Move it under another segment"}}), &["draft"]),
             allow: Save,
         },

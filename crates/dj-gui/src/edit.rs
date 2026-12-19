@@ -151,7 +151,7 @@ impl App {
             return;
         }
         let frame = self.pb.as_ref().and_then(|p| p.shown());
-        self.history.push(UndoStep { label: format!("Clean {}", hy.what), segments, selected: self.selected.clone(), frame });
+        self.history.push(UndoStep { label: format!("Verify {}", hy.what), segments, selected: self.selected.clone(), frame });
     }
 
     pub(crate) fn undo(&mut self) {
@@ -265,11 +265,10 @@ impl App {
     pub(crate) fn settle_edited(&mut self, ids: &[String]) {
         let Some(col) = &self.col else { return };
         for id in ids {
-            let (Some(r), Some(path)) = (col.segments.get(id), col.paths.get(id)) else { continue };
-            if col.is_draft(id) {
+            if col.is_draft(id) || !col.segments.contains_key(id) || !col.paths.contains_key(id) {
                 continue;
             }
-            if std::fs::read_to_string(path).is_ok_and(|disk| disk == r.to_text()) {
+            if col.is_as_saved(id) {
                 self.edited.remove(id);
             }
         }

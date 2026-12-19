@@ -41,7 +41,7 @@ and play it: `dj -C examples/genesis-test check`, `dj -C examples/genesis-test s
 ## The project
 
 Made with `dj init` (which detects the Mega Drive header and picks the core), then the
-segments with `dj new` and `dj clean`.
+segments with `dj new` and `dj verify`.
 
 - **Segments:** boot and idle for 60 frames, then press A four times, hold B, press C,
   press X, and press Left then Right. The core gives port 1 a 6-button pad, since the header

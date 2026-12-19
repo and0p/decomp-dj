@@ -172,25 +172,12 @@ impl App {
         if fp == self.segments_fp {
             return;
         }
-        let dir = col.root.join("segments");
-        let mut on_disk: BTreeMap<String, (PathBuf, dj_core::format::Segment)> = BTreeMap::new();
-        if let Ok(rd) = std::fs::read_dir(&dir) {
-            for e in rd.flatten() {
-                let p = e.path();
-                if p.extension().and_then(|x| x.to_str()) != Some("segment") {
-                    continue;
-                }
-                match dj_core::format::Segment::load(&p) {
-                    Ok(r) => {
-                        if let Ok(id) = r.id().map(String::from) {
-                            on_disk.insert(id, (p, r));
-                        }
-                    }
-                    // Possibly half written: look again at the next poll.
-                    Err(_) => return,
-                }
-            }
-        }
+        // Each as it is saved: its file, with what segments.lock holds for it.
+        let on_disk: BTreeMap<String, (PathBuf, dj_core::format::Segment)> = match col.saved_segments() {
+            Ok(s) => s,
+            // Possibly half written: look again at the next poll.
+            Err(_) => return,
+        };
         self.segments_fp = fp;
         let mut changed: Vec<String> = vec![];
         let mut conflicts: Vec<String> = vec![];
@@ -199,7 +186,7 @@ impl App {
         loop {
             let before = pending.len();
             pending.retain(|(id, (p, r))| {
-                let same = col.segments.get(id).is_some_and(|m| m.to_text() == r.to_text());
+                let same = col.segments.get(id).is_some_and(|m| if col.is_draft(id) { m.to_text() == r.to_text() } else { dj_core::lock::same(m, r) });
                 if same {
                     if col.is_draft(id) {
                         // A draft saved by an agent: now a segment.

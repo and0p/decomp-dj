@@ -3,9 +3,6 @@ id: 3e1116c5-8aef-4680-be59-27715ad6dded
 parent: d125778a-24f8-40ba-8784-2d8359f5398a
 title: Rotate all pieces fully in both directions
 frames: 1800
-start-hash: 297d729e9733d8536441f4529689dd77
-start-frame: 820
-end-hash: 6d103dd982c6d44e6673c6c230fdf277
 ---
 63 P1 JOYPAD B 1
 67 P1 JOYPAD B 0

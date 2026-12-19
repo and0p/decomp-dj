@@ -28,7 +28,7 @@ fn project(dir: &Path, core: &Path, nodj: &Path) -> Project {
     std::fs::write(
         dir.join("config.toml"),
         format!(
-            "format = 1\nname = \"t\"\n[rom]\nsha256 = \"\"\npath = \"rom.bin\"\n[core]\nname = \"testcore\"\nbuild = \"1\"\npath = \"{c}\"\n[hash]\nregions = [\"RAM\"]\n\
+            "format = 2\nname = \"t\"\n[rom]\nsha256 = \"\"\npath = \"rom.bin\"\n[core]\nname = \"testcore\"\nbuild = \"1\"\npath = \"{c}\"\n[hash]\nregions = [\"RAM\"]\n\
              [[compare]]\nname = \"state\"\npath = \"{c}\"\nsync = \"state\"\n\
              [[compare]]\nname = \"dj\"\npath = \"{c}\"\n\
              [[compare]]\nname = \"dj-fail\"\npath = \"{c}\"\n[compare.options]\ntestcore_sync = \"fail\"\n\
@@ -195,7 +195,7 @@ fn dj_parity_command() {
         let out = c.output().unwrap();
         (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
     };
-    let (code, out, err) = dj(&["clean"]);
+    let (code, out, err) = dj(&["verify"]);
     assert_eq!(code, 0, "{out}{err}");
 
     // Several comparison cores: one must be picked.
@@ -311,7 +311,7 @@ fn dj_parity_command() {
     // frames, which count as nothing. A core that halts in them leaves the child not checked,
     // with the failure at the parent's frame.
     std::fs::write(dir.join("segments/kid.segment"), "dj-segment 1\nid: kid\nparent: seg\ntags: ci\nframes: 10\n---\n3 P1 JOYPAD A 1\n").unwrap();
-    let (code, out, err) = dj(&["clean"]);
+    let (code, out, err) = dj(&["verify"]);
     assert_eq!(code, 0, "{out}{err}");
     // Choosing segments: several by id, by tag, and with the ones below.
     let (code, out, err) = dj(&["parity", "check", "seg", "kid", "--compare", "dj", "--again"]);
@@ -366,7 +366,7 @@ fn a_comparison_core_that_dies_under_dj_parity() {
         let out = c.output().unwrap();
         (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
     };
-    let (code, out, err) = dj(&["clean"]);
+    let (code, out, err) = dj(&["verify"]);
     assert_eq!(code, 0, "{out}{err}");
 
     // The test core goes wrong on the frame where its counter reaches 10: frame 9 of `seg`.
@@ -411,7 +411,7 @@ fn mcp_parity_tools() {
     let dir = tmp.join("project");
     project(&dir, &core, &nodj);
     // Clean (which also remembers the ROM and core for this machine).
-    let st = Command::new(env!("CARGO_BIN_EXE_dj")).env("NO_COLOR", "1").arg("clean").arg("-C").arg(&dir).arg("--rom").arg(dir.join("rom.bin")).arg("--core").arg(&core).output().unwrap();
+    let st = Command::new(env!("CARGO_BIN_EXE_dj")).env("NO_COLOR", "1").arg("verify").arg("-C").arg(&dir).arg("--rom").arg(dir.join("rom.bin")).arg("--core").arg(&core).output().unwrap();
     assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_dj")).env("NO_COLOR", "1")

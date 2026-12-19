@@ -56,6 +56,6 @@ The ROM isn't committed (`config.toml` pins its sha256); the ELF is, as `symbols
   through thunks the linker writes, which differ between linkers too.
 - **After changing `main.c`,** run `./build-rom.sh --compile`. It compiles the C with your
   clang and writes `main.s` again. The ROM is then another one: copy `build/gba-test.elf`
-  into `symbols/`, update `[rom] sha256`, and re-record with `dj clean --accept`.
+  into `symbols/`, update `[rom] sha256`, and re-record with `dj verify --accept`.
 - **The ELF `build-rom.sh` makes without `--compile`** has no line numbers for `main.c`.
   The one in `symbols/` has them.

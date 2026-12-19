@@ -134,16 +134,33 @@ fn ending_sig(r: &dj_core::format::Segment) -> Option<String> {
     })
 }
 
-/// Starts a pass of `id` from the core's current state, its frame 0. `record`: it gathers
-/// coverage and stores snapshots for the database (off in light playback, where the pass
-/// only reaches the segment's hashes).
-fn start_pass(s: &mut Session, col: &Project, id: &str, start_frame: u64, record: bool) -> Result<Recorder> {
-    s.begin(col, id, start_frame, &PlayOptions { record, ..Default::default() })
+/// What playing a segment in the GUI writes to the local database besides its hashes and
+/// end state (Emulation > Track coverage while playing, Store snapshots while playing).
+#[derive(Clone, Copy, PartialEq)]
+struct Stores {
+    /// The play is stored as a content, with its coverage and first hits when the
+    /// project tracks coverage (the map then lights up as code runs).
+    coverage: bool,
+    /// Snapshots and previews inside the segment.
+    snapshots: bool,
 }
 
-/// `[gui] light_playback` of the project's local.toml.
-fn light_playback(col: &Project) -> bool {
-    col.load_local().ok().and_then(|l| l.gui).and_then(|g| g.light_playback) == Some(true)
+impl Stores {
+    /// What a clean stores, whatever playing does.
+    const ALL: Stores = Stores { coverage: true, snapshots: true };
+
+    /// `[gui] track_coverage` and `store_snapshots` of the project's local.toml. A project
+    /// with no coverage has none to leave out: its plays are stored whatever the first says.
+    fn of(col: &Project) -> Stores {
+        let g = col.load_local().ok().and_then(|l| l.gui).unwrap_or_default();
+        Stores { coverage: g.tracks_coverage() || !col.coverage_on(), snapshots: g.stores_snapshots() }
+    }
+}
+
+/// Starts a pass of `id` from the core's current state, its frame 0, which gathers and
+/// stores what `stores` says (with neither, it only reaches the segment's hashes).
+fn start_pass(s: &mut Session, col: &Project, id: &str, start_frame: u64, stores: Stores) -> Result<Recorder> {
+    s.begin(col, id, start_frame, &PlayOptions { record: true, skip_coverage: !stores.coverage, skip_snapshots: !stores.snapshots, ..Default::default() })
 }
 
 impl Playback {
@@ -153,12 +170,12 @@ impl Playback {
 }
 
 /// What the Save dialog asks.
-/// What a clean plays.
+/// What a verify plays.
 #[derive(Clone, Copy, PartialEq)]
 enum Clean {
-    /// Only segments that aren't clean (before saving).
+    /// Only segments whose recorded hashes don't hold (before saving).
     Unclean,
-    /// Those and the clean ones whose content isn't in the local database yet.
+    /// Every segment that isn't verified: those, and the ones this machine hasn't played in full.
     Fill,
     /// Every segment, stored or not.
     Everything,
@@ -222,6 +239,8 @@ struct Dialogs {
     join: Option<(String, bool, String)>,
     /// Join chain, waiting on its confirmation: (top segment id, leave markers).
     chain: Option<(String, bool)>,
+    /// Trim to playhead, waiting on its warning: (segment id, the frames it keeps).
+    trim: Option<(String, u64)>,
     frame: Option<lines::FrameDialog>,
     /// The event editor (Add event, a click on an event).
     event: Option<lines::EventEditor>,
@@ -246,6 +265,7 @@ impl Default for Dialogs {
             settings: None,
             join: None,
             chain: None,
+            trim: None,
             frame: None,
             event: None,
             mapping: None,
@@ -294,8 +314,9 @@ struct PlayState {
     end_mode: EndMode,
     /// Pause playback when a segment records an ending that differs from its saved file.
     stop_on_changed: bool,
-    /// Light playback (`[gui] light_playback`), as of the last segment entered.
-    light: bool,
+    /// What playing stores (`[gui] track_coverage`, `store_snapshots`), as of the last
+    /// segment entered.
+    stores: Stores,
     /// Sticky children: remember the deepest segment visited on the selected chain.
     /// The deepest segment visited on the current chain (tracked even while sticky is off).
     sticky_tip: Option<String>,
@@ -314,7 +335,7 @@ impl Default for PlayState {
             speed: 3,
             end_mode: EndMode::Next,
             stop_on_changed: false,
-            light: false,
+            stores: Stores::ALL,
             sticky_tip: None,
             route: vec![],
             route_target: None,
@@ -431,27 +452,23 @@ impl Default for Agents {
 
 /// Recording input from the keyboard.
 struct RecState {
-    /// Record mode (docs/gui.md#recording): frames played (real time) or committed (frame
-    /// by frame) take the buttons held on the keyboard. Separate from playing or paused.
+    /// Record mode (docs/gui.md#recording): frames played, or committed one at a time, take
+    /// the buttons held on the keyboard. Separate from playing or paused.
     recording: bool,
     /// The Record dropdown's options (`[record]` in .local/local.toml).
     cfg: record::Settings,
     /// Every key the GUI acts on: the recorded controller's, and the shortcuts (`[keyboard]`
     /// in .local/local.toml).
     keymap: keys::Keymap,
-    /// The current recording pass has made its undo step. A pass runs from Record on to
-    /// off, or over one held commit or rewind.
+    /// The current recording pass has made its undo step. A pass is the frames played from
+    /// Record on to off or to the next commit or rewind, or one press or hold of either.
     pass: bool,
     /// Live coverage was restarted for the current pass.
     live: bool,
-    /// Commit (true) or rewind held in frame-by-frame mode: seconds held, and the clock
-    /// that paces repeats.
+    /// Commit (true) or rewind held: seconds held, and the clock that paces repeats.
     hold: Option<(bool, f64, f64)>,
-    /// Real-time recording: playback was running when rewind was pressed, so it carries on
-    /// forward when rewind is let go.
-    resume: bool,
-    /// Real-time recording: seconds a play key (`Keymap::play_keys`) has been held. Past
-    /// `REC_HOLD_DELAY` it plays until let go.
+    /// Seconds a play key (`Keymap::play_keys`) has been held. Past `REC_HOLD_DELAY` it
+    /// plays until let go.
     play_hold: Option<f64>,
 }
 
@@ -464,7 +481,6 @@ impl Default for RecState {
             pass: false,
             live: false,
             hold: None,
-            resume: false,
             play_hold: None,
         }
     }
@@ -581,8 +597,11 @@ struct App {
     hydrating: Option<Hydrating>,
     /// Tells `dj cache gc` this project is open here.
     gui_mark: Option<dj_core::cache::GuiMark>,
-    /// Segments whose current content is in the local database.
-    stored_ids: HashSet<String>,
+    /// What the local database holds for each segment's current content: the local half of
+    /// the status the tree shows (`App::standing`).
+    local: BTreeMap<String, dj_core::project::LocalPass>,
+    /// `local` is out of date (an edit, a save, a finished pass): read again in `coverage_update`.
+    local_stale: bool,
     /// Limit for in-memory snapshots of the current segment, in MB.
     max_memory_mb: u64,
     /// What the coverage map shows (its tabs; Combined at launch).
@@ -828,7 +847,8 @@ impl Default for App {
             ctx_copy: None,
             hydrating: None,
             gui_mark: None,
-            stored_ids: HashSet::new(),
+            local: BTreeMap::new(),
+            local_stale: false,
             max_memory_mb: 512,
             map_view: cov::MapView::Combined,
             seeking: false,
@@ -964,8 +984,9 @@ impl eframe::App for App {
                 // make the panel a little taller every frame.
                 egui::Panel::bottom("console").resizable(true).default_size(160.0).size_range(60.0..=700.0).show(ui, |ui| self.console.panel(ui, &mut self.ctx_copy));
             }
-            // The coverage map stays at the bottom of the sidebar, whatever the tab.
-            if self.col.is_some() && self.session.is_some() {
+            // The coverage map stays at the bottom of the sidebar, whatever the tab, in a
+            // project that tracks coverage (coverage.toml).
+            if self.col.as_ref().is_some_and(|c| c.coverage_on()) && self.session.is_some() {
                 if self.map_view == cov::MapView::Hidden {
                     egui::Panel::bottom("cov_map_hidden").exact_size(26.0).show(ui, |ui| self.map_tabs(ui));
                 } else {
